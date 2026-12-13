@@ -147,11 +147,17 @@ is established depends on the channel:
 
 The check samples three pages, at about 18%, 50% and 82% of the book, and reads
 them with [Tesseract](https://github.com/tesseract-ocr/tesseract) OCR in English,
-together with Tesseract's script detection. For an automatic import:
+together with Tesseract's script detection. When those three pages are
+inconclusive and show no foreign letters, for example because they are silent
+action pages, Tankarr reads up to four more pages between them. At least two
+of these pages must independently confirm English dialogue for OCR to confirm
+the book. Non-Latin letters on any extra page require manual review, even if
+the release is tagged English or the other books confirm English.
 
 | Evidence | Result |
 | --- | --- |
-| Text in a non-Latin alphabet on the sampled pages | Refused |
+| Text in a non-Latin alphabet on the initial sample that triggers a script refusal | Refused |
+| Non-Latin letters on any additional page | Requires manual review |
 | The release or a file name is tagged with another language, such as `[raw]` or `(French)` | Refused |
 | The OCR reads mostly short fragments rather than dialogue | Requires review unless strong English OCR evidence from the same release corroborates it |
 | An uncorroborated non-Latin script guess, with inconclusive OCR | Requires manual confirmation or strong English OCR corroboration from the same release; an English tag alone cannot approve it |
