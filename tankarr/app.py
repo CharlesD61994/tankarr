@@ -2318,6 +2318,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             lifecycle_tasks.extend(
                 [
                     initialization_task,
+                    asyncio.create_task(
+                        service.covers.retry_loop(), name="tankarr-cover-retries"
+                    ),
                     asyncio.create_task(library_maintenance_loop()),
                     asyncio.create_task(
                         translation_strip_loop(), name="tankarr-translation-strips"

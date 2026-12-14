@@ -3,11 +3,13 @@
 import asyncio
 import hashlib
 import io
+import json
 import re
 import shutil
 import subprocess
 import time
 from collections import OrderedDict
+from datetime import datetime
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -22,6 +24,8 @@ class Options(BaseModel):
     embed: bool = False
     batch: bool = False
     retry: bool = False
+    retry_hours: int = Field(24, ge=1, le=720)
+    retry_limit: int = Field(3, ge=1, le=20)
     publisher: str = Field("", max_length=120)
     language: Literal["en"] = "en"
     providers: list[Literal["Google Books", "Open Library"]] = [
@@ -35,7 +39,7 @@ class Options(BaseModel):
 
 class Edition(BaseModel):
     publisher: str = Field("", max_length=120)
-    kind: Literal["standard", "omnibus", "collector", "special"] = "standard"
+    kind: Literal["standard", "omnibus", "collector", "special", "deluxe"] = "standard"
     english_title: str = Field("", max_length=200)
 
 
@@ -45,7 +49,7 @@ def inspect_image(data, options):
     with Image.open(io.BytesIO(data)) as im:
         w, h = im.size
         if (
-            w * h > 40000000
+            w * h > 30000000
             or im.format not in ("JPEG", "PNG", "WEBP")
             or getattr(im, "is_animated", False)
         ):
@@ -75,7 +79,10 @@ def inspect_image(data, options):
             "watermark" in str(im.info.get(k, "")).lower()
             for k in ("comment", "description", "Description")
         ):
-            defects.append("possible watermark")
+            defects.append("watermark metadata")
+        low, high = gray.getextrema()
+        if low == high:
+            defects.append("blank image")
         if detail < 6:
             defects.append("low detail")
         if 0 in tables and sum(tables[0]) / 64 > 70:
@@ -141,49 +148,128 @@ def isbn13(value):
     return ""
 
 
-def match(row, titles, volume, edition, book):
+# Canonical aliases only for English publishing imprints, not fuzzy substrings.
+PUBLISHERS = {
+    "viz media": "VIZ Media",
+    "viz media llc": "VIZ Media",
+    "kodansha comics": "Kodansha Comics",
+    "kodansha usa": "Kodansha Comics",
+    "kodansha usa publishing": "Kodansha Comics",
+    "yen press": "Yen Press",
+    "yen press llc": "Yen Press",
+    "seven seas entertainment": "Seven Seas Entertainment",
+    "seven seas entertainment llc": "Seven Seas Entertainment",
+    "dark horse comics": "Dark Horse Comics",
+    "dark horse manga": "Dark Horse Comics",
+    "square enix manga books": "Square Enix Manga & Books",
+}
+
+
+def publisher(value):
+    return PUBLISHERS.get(norm(value), norm(value))
+
+
+def date_key(value):
+    if not value:
+        return ""
+    for pattern in ("%Y-%m-%d", "%Y-%m", "%Y", "%B %d, %Y", "%b %d, %Y", "%B %Y"):
+        try:
+            parsed = datetime.strptime(str(value), pattern)
+        except ValueError:
+            continue
+        precision = 10 if "%d" in pattern else 4 if pattern == "%Y" else 7
+        return parsed.date().isoformat()[:precision]
+    return None
+
+
+def compatible_dates(*dates):
+    keys = {date_key(value) for value in dates if value}
+    return None not in keys and all(max(keys, key=len).startswith(key) for key in keys)
+
+
+# Remove only a recognised edition label. Leave unknown text in place so that
+# ranges, box sets, novels and spin-offs cannot collapse into a standard title.
+LABELS = {
+    "omnibus": r"(?:omnibus(?: edition)?|[2-9] in 1(?: edition)?)",
+    "collector": r"collector(?: s)? edition",
+    "deluxe": r"deluxe(?: edition)?",
+    "special": r"special edition",
+}
+
+
+def describes(row, titles, volume, edition, book):
     title = norm(row["title"])
     row["kind"] = "standard"
-    for token, kind in (
-        ("omnibus", "omnibus"),
-        ("in 1", "omnibus"),
-        ("collector", "collector"),
-        ("deluxe", "special"),
-        ("edition", "special"),
-        ("box set", "special"),
-        ("special", "special"),
-    ):
-        if token in title:
+    for kind, pattern in LABELS.items():
+        cleaned, count = re.subn(rf"\b{pattern}\b", " ", title, count=1)
+        if count:
             row["kind"] = kind
+            title = norm(cleaned)
             break
     m = re.fullmatch(r"(.+?) (?:vol|volume) 0*([0-9]+)", title)
     row["volume"] = m[2] if m else "?"
-    # A title is never evidence of an authorised edition by itself.
+    expected = publisher(edition.publisher or book.get("publisher"))
+    actual = publisher(row["publisher"])
     return bool(
         m
-        and m[1] in {norm(t) for t in titles}
+        and m[1] in {norm(t) for t in titles if t}
         and m[2] == str(volume)
         and row["language"] in ("en", "eng")
-        and norm(edition.publisher)
-        and (
-            not book.get("publisher")
-            or norm(book["publisher"]) == norm(edition.publisher)
-        )
-        and norm(row["publisher"]) == norm(edition.publisher)
-        and row["kind"] == edition.kind == "standard"
-        and row["isbn"]
-        and row["isbn"] == isbn13(book.get("isbn"))
-        and not (
-            book.get("release_date")
-            and row["date"]
-            and not str(book["release_date"]).startswith(row["date"])
-            and not row["date"].startswith(str(book["release_date"]))
-        )
+        and actual
+        and (actual == expected if expected else actual in PUBLISHERS.values())
+        and (not book.get("publisher") or publisher(book["publisher"]) == actual)
+        and row["kind"] == edition.kind
+        and isbn13(row["isbn"])
+        and compatible_dates(book.get("release_date"), row["date"])
+        and not row.get("conflict")
     )
 
 
+def match(row, titles, volume, edition, book):
+    return describes(row, titles, volume, edition, book) and row["isbn"] == isbn13(
+        book.get("isbn")
+    )
+
+
+def validate_editions(rows, titles, volume, edition, book):
+    """Resolve before downloading. Low quality or missing images cannot hide a conflict."""
+    reference = isbn13(book.get("isbn"))
+    candidates = []
+    for row in rows:
+        row.update(verified=False, sources=[])
+        if describes(row, titles, volume, edition, book):
+            candidates.append(row)
+    if book.get("isbn") and not reference:
+        return
+    if not reference:
+        if len({r["isbn"] for r in candidates}) != 1:
+            return
+        reference = candidates[0]["isbn"]
+    same = [r for r in rows if r["isbn"] == reference]
+    if (
+        not same
+        or any(r not in candidates for r in same)
+        or len({publisher(r["publisher"]) for r in same}) != 1
+        or not compatible_dates(*(r["date"] for r in same))
+    ):
+        return
+    sources = sorted({r["provider"] for r in same})
+    if not book.get("isbn") and len(sources) < 2:
+        return
+    for row in same:
+        row.update(verified=True, sources=sources)
+
+
+def blockers(row):
+    return set(row["defects"]) & {
+        "blank image",
+        "heavy compression",
+        "watermark metadata",
+    }
+
+
 def best(rows):
-    eligible = [r for r in rows if r["verified"] and r["level"] and not r["defects"]]
+    eligible = [r for r in rows if r["verified"] and r["level"] and not blockers(r)]
     if len({r["isbn"] for r in eligible}) != 1:
         return None
     if any(
@@ -196,20 +282,85 @@ def best(rows):
     )
 
 
+def google_url(links):
+    for size in ("extraLarge", "large", "medium", "small", "thumbnail"):
+        raw = links.get(size)
+        if not isinstance(raw, str):
+            continue
+        url = raw.replace("http://", "https://", 1)
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme == "https"
+            and parsed.netloc in ("books.google.com", "books.googleusercontent.com")
+            and "\\" not in url
+        ):
+            return url
+    return ""
+
+
+def identifiers(values):
+    codes = {isbn13(code) for code in values}
+    return codes.pop() if len(codes) == 1 else ""
+
+
+def open_edition(b, requested=""):
+    covers = b.get("covers") or []
+    publishers = b.get("publishers") or []
+    languages = b.get("languages") or []
+    code = identifiers(b.get("isbn_13") or [])
+    title = " ".join(filter(None, [b.get("title"), b.get("subtitle")]))
+    label = norm(b.get("edition_name"))
+    return dict(
+        title=title,
+        publisher=publishers[0] if len(publishers) == 1 else "",
+        language=languages[0]["key"].split("/")[-1] if len(languages) == 1 else "",
+        date=b.get("publish_date", ""),
+        isbn=code,
+        conflict=bool(
+            (requested and requested != code)
+            or (
+                label
+                and label not in norm(title)
+                and label not in ("first edition", "1st edition")
+            )
+        ),
+        url=f"https://covers.openlibrary.org/b/id/{covers[0]}-L.jpg?default=false"
+        if covers and type(covers[0]) is int and covers[0] > 0
+        else "",
+    )
+
+
 class Catalogue:
     def __init__(self):
         self.cache = OrderedDict()
+        self.search_lock = asyncio.Lock()
         self.lock = asyncio.Lock()
         self.next_request = 0
         self.cooldown = {}
+        self.digests = {}
 
     async def fetch(self, url, params=None):
         key = (url, str(params))
         async with self.lock:
             now = time.monotonic()
             if key in self.cache and self.cache[key][0] > now:
+                self.cache.move_to_end(key)
                 return self.cache[key][1]
-            host = urlsplit(url).hostname
+            parsed = urlsplit(url)
+            if (
+                parsed.scheme != "https"
+                or parsed.netloc
+                not in {
+                    "books.google.com",
+                    "books.googleusercontent.com",
+                    "www.googleapis.com",
+                    "openlibrary.org",
+                    "covers.openlibrary.org",
+                }
+                or "\\" in url
+            ):
+                raise ValueError("Unexpected catalogue origin")
+            host = parsed.hostname
             if self.cooldown.get(host, 0) > now:
                 raise ValueError("Provider cooling down")
             await asyncio.sleep(max(0, self.next_request - now))
@@ -217,8 +368,10 @@ class Catalogue:
             async with (
                 httpx.AsyncClient(
                     timeout=10,
+                    follow_redirects=False,
                     headers={
-                        "User-Agent": "Tankarr/1.0 (https://github.com/Renzodef/tankarr)"
+                        "Accept-Encoding": "identity",
+                        "User-Agent": "Tankarr/1.0 (https://github.com/Renzodef/tankarr)",
                     },
                 ) as client,
                 client.stream("GET", url, params=params) as res,
@@ -226,23 +379,36 @@ class Catalogue:
                 if res.status_code == 429:
                     delay = res.headers.get("retry-after", "")
                     self.cooldown[host] = time.monotonic() + max(
-                        60, int(delay) if delay.isdecimal() else 60
+                        60,
+                        min(int(delay), 86400)
+                        if delay.isdecimal() and len(delay) <= 8
+                        else 60,
                     )
                 res.raise_for_status()
+                if res.headers.get("content-encoding", "identity") != "identity":
+                    raise ValueError("Unexpected response encoding")
+                limit = (
+                    2 * 1024**2
+                    if host in ("www.googleapis.com", "openlibrary.org")
+                    else 20 * 1024**2
+                )
                 data = bytearray()
-                async for chunk in res.aiter_bytes():
+                async for chunk in res.aiter_bytes(65536):
                     data.extend(chunk)
-                    if len(data) > 20 * 1024**2:
+                    if len(data) > limit:
                         raise ValueError("Oversize response")
             value = bytes(data)
             self.cache[key] = (now + 3600, value)
-            while sum(len(v) for _, v in self.cache.values()) > 64 * 1024**2:
-                self.cache.popitem(last=False)
+            self.digests[key] = hashlib.sha256(value).hexdigest()
+            while (
+                len(self.cache) > 128
+                or sum(len(v) for _, v in self.cache.values()) > 64 * 1024**2
+            ):
+                evicted, _ = self.cache.popitem(last=False)
+                self.digests.pop(evicted, None)
             return value
 
     async def records(self, provider, title, volume, isbn):
-        import json
-
         query = f"isbn:{isbn}" if isbn else f'"{title}" "Vol. {volume}"'
         if provider == "Google Books":
             data = json.loads(
@@ -251,106 +417,109 @@ class Catalogue:
                     dict(q=query, maxResults=5, langRestrict="en"),
                 )
             )
-            for item in data.get("items", []):
-                b = item["volumeInfo"]
-                links = b.get("imageLinks", {})
-                url = next(
-                    (
-                        links[k]
-                        for k in ("extraLarge", "large", "medium", "small", "thumbnail")
-                        if links.get(k)
-                    ),
-                    "",
-                ).replace("http://", "https://", 1)
-                if urlsplit(url).scheme != "https" or urlsplit(url).netloc not in (
-                    "books.google.com",
-                    "books.googleusercontent.com",
-                ):
-                    continue
+            for item in data.get("items", [])[:5]:
+                b = item.get("volumeInfo") or {}
                 yield dict(
-                    title=b.get("title", "") + " " + b.get("subtitle", ""),
+                    title=" ".join(filter(None, [b.get("title"), b.get("subtitle")])),
                     publisher=b.get("publisher", ""),
                     language=b.get("language", ""),
                     date=b.get("publishedDate", ""),
-                    isbn=next(
-                        (
-                            isbn13(i["identifier"])
-                            for i in b.get("industryIdentifiers", [])
-                            if i["type"] == "ISBN_13"
-                        ),
-                        "",
+                    isbn=identifiers(
+                        i.get("identifier")
+                        for i in b.get("industryIdentifiers", [])
+                        if i.get("type") == "ISBN_13"
                     ),
-                    url=url,
+                    url=google_url(b.get("imageLinks") or {}),
                 )
         elif isbn:
-            # Request one exact bibliographic record, never combine fields from a work.
             key = "ISBN:" + isbn
-            records = json.loads(
+            data = json.loads(
                 await self.fetch(
                     "https://openlibrary.org/api/books",
                     dict(bibkeys=key, format="json", jscmd="details"),
                 )
             )
-            b = records.get(key, {}).get("details", {})
-            covers = b.get("covers", [])
-            if not covers or not isinstance(covers[0], int) or covers[0] <= 0:
-                return
-            publishers = b.get("publishers", [])
-            languages = b.get("languages", [])
-            yield dict(
-                title=b.get("title", "") + " " + b.get("subtitle", ""),
-                publisher=publishers[0] if len(publishers) == 1 else "",
-                language=languages[0]["key"].split("/")[-1]
-                if len(languages) == 1
-                else "",
-                date=b.get("publish_date", ""),
-                isbn=isbn if isbn in b.get("isbn_13", []) else "",
-                url=f"https://covers.openlibrary.org/b/id/{covers[0]}-L.jpg?default=false",
-            )
+            b = data.get(key, {}).get("details")
+            if b:
+                yield open_edition(b, isbn)
         else:
             data = json.loads(
                 await self.fetch(
                     "https://openlibrary.org/search.json",
-                    dict(q=query, fields="title,cover_i,edition_key", limit=3),
+                    dict(
+                        q=query, fields="key,editions,editions.key", limit=3, lang="en"
+                    ),
                 )
             )
-            for item in data.get("docs", []):
-                if not isinstance(item.get("cover_i"), int):
-                    continue
-                # Work-level records can mix editions. Never infer an ISBN from them.
-                yield dict(
-                    title=item["title"],
-                    publisher="",
-                    language="",
-                    date="",
-                    isbn="",
-                    url=f"https://covers.openlibrary.org/b/id/{item['cover_i']}-L.jpg?default=false",
-                )
+            # Only follow edition IDs. Never join titles/ISBNs/covers on a work.
+            keys = dict.fromkeys(
+                e.get("key", "")
+                for work in data.get("docs", [])[:3]
+                for e in work.get("editions", {}).get("docs", [])[:3]
+            )
+            for key in list(keys)[:3]:
+                if re.fullmatch(r"/books/OL[0-9]{1,15}M", key):
+                    b = json.loads(
+                        await self.fetch(f"https://openlibrary.org{key}.json")
+                    )
+                    if b.get("key") == key:
+                        yield open_edition(b)
 
     async def search(self, titles, volume, edition, book, options):
+        async with self.search_lock, asyncio.timeout(60):
+            return await self._search(titles, volume, edition, book, options)
+
+    async def _search(self, titles, volume, edition, book, options):
+        titles = list(
+            dict.fromkeys(
+                t.strip()
+                for t in titles
+                if isinstance(t, str) and t.strip() and len(t) <= 200
+            )
+        )
+        if not titles:
+            return [], []
+        reference = isbn13(book.get("isbn"))
+        providers = list(dict.fromkeys(options.providers))
+        errors = set()
         rows = []
-        errors = []
-        for provider in dict.fromkeys(options.providers):
+        seen = set()
+
+        async def collect(provider, title, code):
             try:
-                async for row in self.records(
-                    provider, titles[0], volume, isbn13(book.get("isbn"))
-                ):
-                    row["provider"] = provider
-                    row["verified"] = match(row, titles, volume, edition, book)
-                    try:
-                        content = await self.fetch(row.pop("url"))
-                        row.update(
-                            await asyncio.to_thread(inspect_image, content, options)
-                        )
-                        if row["verified"] and row["level"] and not row["defects"]:
-                            warning = await asyncio.to_thread(
-                                watermark_warning, content
+                async for row in self.records(provider, title, volume, code):
+                    if not all(
+                        isinstance(row[k], str) and len(row[k]) <= 512
+                        for k in ("title", "publisher", "language", "date", "isbn")
+                    ):
+                        continue
+                    key = (
+                        provider,
+                        *[
+                            row[k]
+                            for k in (
+                                "title",
+                                "publisher",
+                                "language",
+                                "date",
+                                "isbn",
+                                "url",
                             )
-                            if warning:
-                                row["defects"].append(warning)
-                        rows.append(row)
-                    except (ValueError, OSError, httpx.HTTPError):
-                        errors.append(provider)
+                        ],
+                        row.get("conflict", False),
+                    )
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    row.update(
+                        provider=provider,
+                        digest="",
+                        defects=[],
+                        level=0,
+                        width=0,
+                        height=0,
+                    )
+                    rows.append(row)
             except (
                 ValueError,
                 OSError,
@@ -358,23 +527,71 @@ class Catalogue:
                 KeyError,
                 TypeError,
                 AttributeError,
+                IndexError,
             ):
-                errors.append(provider)
+                errors.add(provider)
+
+        for provider in providers:
+            for title in titles[: 1 if reference else 3]:
+                await collect(provider, title, reference)
+                if provider in errors or any(
+                    r["provider"] == provider
+                    and describes(r, titles, volume, edition, book)
+                    for r in rows
+                ):
+                    break
+        if not reference:
+            codes = {
+                r["isbn"] for r in rows if describes(r, titles, volume, edition, book)
+            }
+            if len(codes) == 1:
+                code = codes.pop()
+                for provider in providers:
+                    if provider not in errors and not any(
+                        r["isbn"] == code and r["provider"] == provider for r in rows
+                    ):
+                        await collect(provider, titles[0], code)
+        validate_editions(rows, titles, volume, edition, book)
+        rows.sort(key=lambda r: (not r["verified"], providers.index(r["provider"])))
+        budget = 6
+        remaining = 64 * 1024**2
+        for row in rows:
+            url = row.pop("url")
+            if not url or budget <= 0 or remaining < 20 * 1024**2:
+                continue
+            budget -= 1
+            try:
+                content = await self.fetch(url)
+                remaining -= len(content)
+                row.update(await asyncio.to_thread(inspect_image, content, options))
+                if row["verified"] and row["level"] and not blockers(row):
+                    warning = await asyncio.to_thread(watermark_warning, content)
+                    if warning:
+                        row["defects"].append(warning)
+            except (
+                ValueError,
+                OSError,
+                httpx.HTTPError,
+                Image.DecompressionBombError,
+                SyntaxError,
+            ):
+                errors.add(row["provider"])
         rows.sort(
             key=lambda r: (
                 r["verified"],
-                not r["defects"],
+                bool(r["digest"]),
+                not blockers(r),
                 r["level"],
                 r["width"] * r["height"],
             ),
             reverse=True,
         )
-        return rows, sorted(set(errors))
+        return rows, sorted(errors)
 
     def image(self, digest):
-        for expires, data in self.cache.values():
+        for key, (expires, data) in self.cache.items():
             if expires <= time.monotonic():
                 continue
-            if hashlib.sha256(data).hexdigest() == digest:
+            if (self.digests.get(key) or hashlib.sha256(data).hexdigest()) == digest:
                 return data
         raise ValueError("Preview expired. Search again.")

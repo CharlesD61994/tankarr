@@ -727,7 +727,7 @@ class BookAssembler:
                     result["chapter"].update(
                         {field: current[field] for field in ("library_sha256", "pages")}
                     )
-                    result["page_count"] = current["pages"]
+                    result["pages"] = result["page_count"] = current["pages"]
             except Exception:  # noqa: BLE001 - optional artwork must not fail assembly
                 result["cover_status"] = "failed"
         result.pop("_already_imported", None)

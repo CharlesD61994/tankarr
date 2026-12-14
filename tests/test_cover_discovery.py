@@ -1,0 +1,316 @@
+"""Offline catalogue fixtures, never manga chapters or external images."""
+
+import json
+import time
+import zipfile
+from xml.etree import ElementTree as ET
+
+import pytest
+
+from tankarr.archive import sha256
+from tankarr.assembly_batch import BookAssemblyBatch
+from tankarr.cover_routes import Covers
+from tankarr.cover_search import (
+    Catalogue,
+    Edition,
+    Options,
+    best,
+    google_url,
+    inspect_image,
+    validate_editions,
+)
+from tankarr.metadata.service import MetadataService
+from tankarr.portable import owned
+from tests.test_assemble import complete_book as complete_book
+from tests.test_portable import ISBN, picture, row
+from tests.test_remote_assembly import prepared
+
+
+def records():
+    return [
+        {**row(), "provider": p, "publisher": "VIZ Media"} for p in Options().providers
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"date": "2024"},
+        {"language": "fr"},
+        {"isbn": "9780306406158"},
+        {"title": "Example Vol 12.5"},
+        {"title": "Example Vol. 12-14"},
+        {"title": "Example Vol 12 Special Edition"},
+        {"publisher": "VIZ Media Unofficial"},
+        {"publisher": "Yen Press"},
+        {"provider": "Google Books"},
+    ],
+)
+def test_discovery_requires_independent_exact_records(change):
+    rows = records()
+    rows[1].update(change)
+    validate_editions(rows, ["Example"], "12", Edition(), {})
+    assert not any(r["verified"] for r in rows)
+
+
+@pytest.mark.parametrize(
+    ("label", "kind"),
+    [
+        ("Omnibus Edition", "omnibus"),
+        ("3-in-1 Edition", "omnibus"),
+        ("Collector’s Edition", "collector"),
+        ("Deluxe", "deluxe"),
+        ("Special Edition", "special"),
+    ],
+)
+def test_explicit_edition(label, kind):
+    rows = records()
+    for r in rows:
+        r["title"] = f"Example ({label}), Volume 012"
+    rows[1].update(date="May 01, 2025", publisher="VIZ Media LLC")
+    validate_editions(rows, ["Example"], "12", Edition(), {})
+    assert not any(r["verified"] for r in rows)
+    validate_editions(rows, ["Example"], "12", Edition(kind=kind), {})
+    assert all(r["verified"] for r in rows)
+
+
+def test_conflicting_isbn_even_if_no_image():
+    rows = records()
+    rows.append({**rows[0], "isbn": "9781569319017", "url": ""})
+    validate_editions(rows, ["Example"], "12", Edition(), {})
+    assert not any(r["verified"] for r in rows)
+
+
+async def test_alias_and_open_library_edition_lookup(monkeypatch):
+    cat = Catalogue()
+    urls = []
+
+    async def fetch(url, params=None):
+        urls.append(url)
+        if "googleapis" in url:
+            assert (
+                params["q"] == "isbn:" + ISBN
+                or '"Alias"' in params["q"]
+                or '"Example"' in params["q"]
+            )
+            if params["q"] != "isbn:" + ISBN:
+                return b"{}"
+            return json.dumps(
+                {
+                    "items": [
+                        {
+                            "volumeInfo": {
+                                "title": "Example Vol. 12",
+                                "language": "en",
+                                "publisher": "VIZ Media",
+                                "industryIdentifiers": [
+                                    dict(type="ISBN_13", identifier=ISBN)
+                                ],
+                            }
+                        }
+                    ]
+                }
+            ).encode()
+        if "search.json" in url:
+            if "Example" not in params["q"]:
+                return b"{}"
+            return json.dumps(
+                {
+                    "docs": [
+                        {
+                            "isbn": ["9781569319017"],
+                            "cover_i": 1,
+                            "editions": {
+                                "docs": [
+                                    {"key": "//other.invalid"},
+                                    {"key": "/books/OL42M"},
+                                ]
+                            },
+                        }
+                    ]
+                }
+            ).encode()
+        assert url == "https://openlibrary.org/books/OL42M.json"
+        return json.dumps(
+            {
+                "key": "/books/OL42M",
+                "title": "Example Vol. 12",
+                "languages": [{"key": "/languages/eng"}],
+                "publishers": ["VIZ Media"],
+                "isbn_13": [ISBN],
+            }
+        ).encode()
+
+    monkeypatch.setattr(cat, "fetch", fetch)
+    rows, errors = await cat.search(
+        ["Alias", "Example"], "12", Edition(), {}, Options()
+    )
+    assert (
+        not errors
+        and len(rows) == 2
+        and all(r["verified"] and r["isbn"] == ISBN for r in rows)
+    )
+    assert not best(rows)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://books.google.com@127.0.0.1/",
+        "https://books.google.com.invalid",
+        "https://localhost",
+        "file:///etc/passwd",
+        "https://books.google.com:443@other.invalid/",
+    ],
+)
+async def test_only_known_catalogue_hosts(url):
+    assert not google_url({"large": url})
+    with pytest.raises(ValueError, match="origin"):
+        await Catalogue().fetch(url)
+
+
+def test_minimalist_art_and_unavailable_ocr_are_advisory():
+    from io import BytesIO
+
+    from PIL import Image
+
+    buf = BytesIO()
+    im = Image.new("L", (1300, 1200), 180)
+    im.putpixel((400, 400), 0)
+    im.save(buf, "PNG")
+    info = inspect_image(buf.getvalue(), Options())
+    assert {"check proportions", "possible pixelation", "low detail"} <= set(
+        info["defects"]
+    )
+    info["defects"].extend(["watermark check unavailable", "possible watermark"])
+    assert best([{**info, "verified": True, "isbn": ISBN}])
+
+
+def workflow(complete_book, monkeypatch):
+    db, service, _, _ = complete_book
+    covers = service.covers = Covers(
+        service, MetadataService(service.settings, db, None, {}, [])
+    )
+    options = Options(
+        automatic=True,
+        assembly=True,
+        embed=True,
+        retry=True,
+        batch=True,
+        retry_hours=2,
+        retry_limit=2,
+    )
+    db.save_setting("covers.options", options.model_dump_json())
+    image = picture()
+    calls = []
+
+    async def catalogue(provider, title, volume, isbn):
+        calls.append((provider, isbn))
+        yield {
+            **row(),
+            "publisher": "VIZ Media",
+            "url": "fixture" if provider == "Google Books" else "",
+        }
+
+    async def fetch(*args):
+        covers.catalogue.cache["fixture"] = (time.monotonic() + 120, image)
+        return image
+
+    monkeypatch.setattr(covers.catalogue, "records", catalogue)
+    monkeypatch.setattr(covers.catalogue, "fetch", fetch)
+    monkeypatch.setattr("tankarr.cover_search.watermark_warning", lambda _: None)
+    return covers, image, calls
+
+
+@pytest.mark.parametrize("mode", ["manual", "batch", "automatic", "remote"])
+async def test_discover_through_assembly(mode, complete_book, tmp_path, monkeypatch):
+    db, service, assembler, _ = complete_book
+    covers, image, calls = workflow(complete_book, monkeypatch)
+    mid = "manga-1"
+    if mode == "remote":
+        preview, session, _ = prepared(complete_book, tmp_path)
+        result = await assembler.assemble(
+            mid, "12", preview["confirmation_snapshot"], prepared_upload_id=session
+        )
+    elif mode == "automatic":
+        service.settings.assemble_books_automatically = True
+        assert (await BookAssemblyBatch(assembler).run_automatic())["assembled"] == 1
+        result = None
+    elif mode == "batch":
+        batch = BookAssemblyBatch(assembler)
+        result = (
+            await batch.assemble(mid, batch.preview(mid)["confirmation_snapshot"])
+        )["assembled"][0]
+    else:
+        result = await assembler.assemble(
+            mid, "12", assembler.preview(mid, "12")["confirmation_snapshot"]
+        )
+    if result:
+        assert result["cover_status"] == "embedded" and result["pages"] == 7
+    chapter, path = covers.book(mid, "12")
+    assert chapter["library_sha256"] == sha256(path)
+    assert chapter["local_import_sha256"] == service._local_cbz_content_sha256(path)
+    with zipfile.ZipFile(path) as z:
+        assert z.testzip() is None and z.read(owned(z)) == image
+        xml = ET.fromstring(z.read("ComicInfo.xml"))
+        assert xml.findtext("GTIN") == ISBN and xml.findtext("Publisher") == "VIZ Media"
+        assert (
+            xml.findtext("PageCount") == "7"
+            and "official" not in xml.findtext("Notes", "").lower()
+        )
+    assert calls == [("Google Books", ""), ("Open Library", "")]
+    db.close()
+    new = Covers(service, covers.meta)
+    state = new.state(mid, "12")
+    assert state["discovery"]["sources"] == ["Google Books", "Open Library"]
+    assert state["embedded"]["verified"] and new.summary(mid)["12"]["verified"]
+    await covers.search(mid, "12")
+    assert calls[-2:] == [("Google Books", ISBN), ("Open Library", ISBN)]
+
+
+async def test_retry_survives_restart_expires_and_is_bounded(
+    complete_book, monkeypatch
+):
+    db, service, assembler, _ = complete_book
+    covers, _, _ = workflow(complete_book, monkeypatch)
+
+    async def missing(*args, **kwargs):
+        return "missing"
+
+    monkeypatch.setattr(covers, "apply", missing)
+    mid = "manga-1"
+    await assembler.assemble(
+        mid, "12", assembler.preview(mid, "12")["confirmation_snapshot"]
+    )
+    key = "covers.retry.manga-1.12"
+    due = json.loads(db.get_setting(key))["due"]
+    assert due >= time.time() + 7190
+    db.close()
+    new = Covers(service, covers.meta)
+    monkeypatch.setattr(new, "apply", missing)
+    await new.retry_due()
+    assert json.loads(db.get_setting(key))["attempt"] == 1
+    for attempt in (2, None):
+        entry = json.loads(db.get_setting(key))
+        entry["due"] = 0
+        db.save_setting(key, json.dumps(entry))
+        await new.retry_due()
+        assert json.loads(db.get_setting(key) or "{}").get("attempt") == attempt
+
+
+async def test_no_image_still_persists_proof_and_detects_changed_profile(
+    complete_book, monkeypatch
+):
+    db, service, _, _ = complete_book
+    covers, _, _ = workflow(complete_book, monkeypatch)
+
+    async def unavailable(*args):
+        raise OSError
+
+    monkeypatch.setattr(covers.catalogue, "fetch", unavailable)
+    rows, errors = await covers.search("manga-1", "12")
+    assert not best(rows) and errors
+    new = Covers(service, covers.meta)
+    assert new.reference("manga-1", "12")["isbn"] == ISBN
+    db.save_setting("covers.edition.manga-1", Edition(kind="deluxe").model_dump_json())
+    assert not new.reference("manga-1", "12").get("isbn")

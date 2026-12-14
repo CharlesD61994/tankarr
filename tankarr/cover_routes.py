@@ -1,8 +1,13 @@
 """Official volume artwork workflow shared by assembly, series and book controls."""
 
 import asyncio
+import hashlib
 import json
+import logging
+import time
+import uuid
 import zipfile
+from collections import OrderedDict
 
 from fastapi import HTTPException, Response
 
@@ -17,8 +22,13 @@ from tankarr.cover_search import (
     best,
     inspect_image,
     isbn13,
+    publisher,
 )
 from tankarr.portable import edit, owned, save_original
+
+logger = logging.getLogger(__name__)
+RETRYABLE = ("missing", "provider unavailable", "failed", "image unavailable")
+REVIEW = "review edition or quality"
 
 
 class Covers:
@@ -29,6 +39,8 @@ class Covers:
         self.catalogue = Catalogue()
         self.queue = asyncio.Lock()
         self.jobs = {}
+        self.previews = OrderedDict()
+        self.preview_slots = asyncio.Semaphore(1)
 
     def options(self):
         return Options.model_validate_json(
@@ -43,12 +55,58 @@ class Covers:
     def record(self, mid, vol):
         return (self.meta._volume_metadata_record(mid, vol) or {}).get("data") or {}
 
+    def profile(self, mid):
+        edition = self.edition(mid)
+        edition.publisher = edition.publisher or self.options().publisher
+        return edition
+
+    def discovery(self, mid, vol):
+        result = json.loads(
+            self.db.get_setting(f"covers.discovery.{mid}.{vol}") or "{}"
+        )
+        if (
+            result.get("profile") != self.profile(mid).model_dump()
+            or result.get("series") != self.db.get_manga(mid)["title"]
+        ):
+            return {}
+        return result
+
     def reference(self, mid, vol):
         book = dict(self.record(mid, vol))
+        canonical = (self.db.get_series_metadata(mid) or {}).get("data") or {}
+        # Tankarr falls back to the Japanese series publisher for a volume
+        # without its own imprint. It is not evidence for an English edition.
+        if (
+            not book.get("isbn")
+            and book.get("publisher") == canonical.get("publisher")
+            and not book.get("external_ids")
+        ):
+            book.pop("publisher", None)
+        if (
+            book.get("cover_edition")
+            and book.get("cover_profile") != self.profile(mid).model_dump()
+        ):
+            for field in ("isbn", "publisher", "release_date"):
+                book.pop(field, None)
         reference = self.db.get_setting(f"covers.isbn.{mid}.{vol}")
         if reference:
             book["isbn"] = reference
+        elif not book.get("isbn"):
+            proof = self.discovery(mid, vol)
+            if proof:
+                book["isbn"] = proof["isbn"]
+                book["publisher"] = book.get("publisher") or proof["publisher"]
+                book["release_date"] = book.get("release_date") or proof["date"]
         return book
+
+    def snapshot(self, mid, vol):
+        return (
+            self.options(),
+            self.edition(mid),
+            self.db.get_manga(mid)["title"],
+            self.record(mid, vol),
+            self.db.get_setting(f"covers.isbn.{mid}.{vol}"),
+        )
 
     def protected(self, manga, vol):
         record = self.meta._volume_metadata_record(manga["id"], vol) or {}
@@ -62,19 +120,47 @@ class Covers:
 
     async def search(self, mid, vol):
         manga = self.db.get_manga(mid)
-        edition = self.edition(mid)
+        snapshot = self.snapshot(mid, vol)
+        edition = self.profile(mid)
         options = self.options()
-        edition.publisher = edition.publisher or options.publisher
         data = (self.db.get_series_metadata(mid) or {}).get("data") or {}
         titles = [
             edition.english_title or manga["title"],
+            manga["title"],
+            data.get("title"),
             manga.get("source_title"),
             *(data.get("alternate_titles") or []),
             *(manga.get("alternate_titles") or []),
         ]
-        return await self.catalogue.search(
-            titles, vol, edition, self.reference(mid, vol), options
-        )
+        book = self.reference(mid, vol)
+        rows, errors = await self.catalogue.search(titles, vol, edition, book, options)
+        if self.snapshot(mid, vol) != snapshot:
+            raise ValueError("Edition changed during search")
+        proof = next((r for r in rows if r["verified"]), None)
+        if proof and not book.get("isbn"):
+            self.service.assert_mutations_allowed()
+            self.db.save_setting(
+                f"covers.discovery.{mid}.{vol}",
+                json.dumps(
+                    {
+                        "profile": edition.model_dump(),
+                        "series": manga["title"],
+                        "isbn": proof["isbn"],
+                        "publisher": publisher(proof["publisher"]),
+                        "sources": proof["sources"],
+                        "title": proof["title"],
+                        "date": max(
+                            (r["date"] for r in rows if r["verified"]), key=len
+                        ),
+                    }
+                ),
+            )
+        for row in rows:
+            if row["digest"]:
+                self.previews[mid, vol, row["digest"]] = row
+        while len(self.previews) > 128:
+            self.previews.popitem(last=False)
+        return rows, errors
 
     def book(self, mid, vol):
         books = self.meta._volume_books(self.db.get_manga(mid), vol)
@@ -103,14 +189,44 @@ class Covers:
             volume_metadata.update(artwork["edition_fields"])
         poster = path.with_suffix(".jpg")
 
+        if content:
+            import io
+
+            from PIL import Image
+
+            content_digest = hashlib.sha256(content).hexdigest()
+            with Image.open(io.BytesIO(content)) as image:
+                dimensions = image.size
+
         def commit(digest):
             if artwork:
                 self.meta._save_volume_artwork(mid, vol, artwork, base=volume_metadata)
                 self.service._replace_artwork_sidecar(
                     self.meta._stored_artwork_file(artwork), poster
                 )
+                self.db.save_setting(
+                    f"covers.poster.{mid}.{vol}", json.dumps(artwork["evidence"])
+                )
             if not embed:
                 return
+            if content:
+                evidence = json.loads(
+                    self.db.get_setting(f"covers.poster.{mid}.{vol}") or "{}"
+                )
+                if evidence.get("digest") != content_digest:
+                    evidence = dict(
+                        provider="Personal / local",
+                        verified=False,
+                        digest=content_digest,
+                        width=dimensions[0],
+                        height=dimensions[1],
+                    )
+                evidence["archive"] = digest
+                self.db.save_setting(
+                    "covers.embedded." + chapter["id"], json.dumps(evidence)
+                )
+            else:
+                self.db.delete_setting("covers.embedded." + chapter["id"])
             self.db.mark_chapter_downloaded(chapter["id"], path, digest)
             self.db.set_release_pages(chapter["id"], count_archive_pages(path))
             position = self.db.reader_bookmark(mid)
@@ -144,23 +260,30 @@ class Covers:
         )
         return path
 
-    async def apply(self, mid, vol, action, digest=None):
+    async def apply(self, mid, vol, action, digest=None, *, notify=True):
         options = self.options()
         manga = self.db.get_manga(mid)
         automatic = action == "auto"
+        choice = self.previews.get((mid, vol, digest), {})
+        self.service.assert_mutations_allowed()
         if automatic:
-            if self.book(mid, vol)[0]["language"] != "en":
+            initial = self.book(mid, vol)[0]
+            if initial["language"] != "en":
                 return "review language"
             if await asyncio.to_thread(self.protected, manga, vol):
                 return "protected"
-            book_reference = self.reference(mid, vol)
-            edition = self.edition(mid)
+            if not options.providers:
+                return "disabled"
+            snapshot = self.snapshot(mid, vol)
             async with asyncio.timeout(40):
                 rows, errors = await self.search(mid, vol)
             choice = best(rows)
             if not choice:
-                if rows:
-                    return "review edition or quality"
+                verified = [r for r in rows if r["verified"]]
+                if verified and not any(r["level"] for r in verified):
+                    return "image unavailable"
+                if rows and not errors:
+                    return REVIEW
                 return "provider unavailable" if errors else "missing"
             digest = choice["digest"]
         path = None
@@ -168,9 +291,8 @@ class Covers:
             self.service.assert_mutations_allowed()
             if automatic:
                 if (
-                    self.options() != options
-                    or self.reference(mid, vol) != book_reference
-                    or self.edition(mid) != edition
+                    self.snapshot(mid, vol) != snapshot
+                    or self.book(mid, vol)[0] != initial
                 ):
                     return "review edition or quality"
                 if await asyncio.to_thread(self.protected, manga, vol):
@@ -184,11 +306,21 @@ class Covers:
                     self.meta.artwork.prepare_bytes, content
                 )
             elif action == "embed":
-                source, _, key = self.meta.artwork_response(mid, vol)
+                _, _, key = self.meta.artwork_response(mid, vol)
                 if not key or not self.service._valid_sha256(key):
                     raise ValueError("Missing artwork hash")
                 original = self.meta.settings.data_dir / "cover-originals" / key
-                content = (original if original.is_file() else source).read_bytes()
+                if (
+                    not original.is_file()
+                    or original.is_symlink()
+                    or original.stat().st_size > 20 * 1024**2
+                ):
+                    raise ValueError("Missing original artwork")
+                content = await asyncio.to_thread(original.read_bytes)
+                record = self.record(mid, vol)
+                expected = record.get("artwork_original_sha256")
+                if expected and hashlib.sha256(content).hexdigest() != expected:
+                    raise ValueError("Original artwork changed")
             elif action == "restore":
                 content = None
             else:
@@ -206,13 +338,32 @@ class Covers:
                 )
                 artwork = {
                     **stored,
+                    "original_sha256": digest,
+                    "evidence": {
+                        **{
+                            k: choice.get(k)
+                            for k in (
+                                "provider",
+                                "isbn",
+                                "width",
+                                "height",
+                                "kind",
+                                "publisher",
+                                "sources",
+                            )
+                        },
+                        "digest": digest,
+                        "verified": automatic,
+                    },
                     "edition_fields": {
                         "isbn": choice["isbn"],
+                        "cover_edition": choice["sources"],
+                        "cover_profile": self.profile(mid).model_dump(),
                         "publisher": choice["publisher"],
                     }
                     if automatic
                     else {},
-                    "source": choice["provider"] if automatic else "upload",
+                    "source": choice.get("provider", "upload"),
                     "source_url": "isbn:" + choice["isbn"]
                     if automatic
                     else "user-upload",
@@ -230,57 +381,184 @@ class Covers:
                 artwork,
                 options.embed or action in ("embed", "restore"),
             )
-        if path:
-            await self.service._sync_imported_path_with_komga(path)
-        if prepared and self.meta.komga is not None:
-            await self.meta.sync_to_komga(mid, force=True)
+        self.db.delete_setting(f"covers.retry.{mid}.{vol}")
+        try:
+            if path and notify:
+                await self.service._sync_imported_path_with_komga(path)
+            if prepared and self.meta.komga is not None:
+                await self.meta.sync_to_komga(mid, force=True)
+        except Exception as exc:  # noqa: BLE001 - the local transaction already succeeded
+            logger.warning(
+                "Cover committed, reader sync failed (%s)", type(exc).__name__
+            )
         if action == "restore":
             return "Restored CBZ. Separate poster retained."
         return "embedded" if path else "separate"
 
-    async def assembled(self, mid, vol):
-        options = self.options()
-        if options.automatic and options.assembly:
-            try:
-                status = await self.apply(mid, vol, "auto")
-            except Exception:  # noqa: BLE001 - preserve successful assembly
-                status = "failed"
-            history = [{"total": 1, "results": {vol: status}}, *self.history(mid)[:9]]
-            self.db.save_setting("covers.history." + mid, json.dumps(history))
-            return status
-        return "disabled"
-
     def history(self, mid):
         return json.loads(self.db.get_setting("covers.history." + mid) or "[]")
 
+    def history_update(self, mid, run):
+        previous = [h for h in self.history(mid) if h.get("id") != run["id"]]
+        self.db.save_setting("covers.history." + mid, json.dumps([run, *previous[:9]]))
+
+    def volumes(self, mid):
+        return [
+            c
+            for c in self.db.list_all_chapters(mid)
+            if c.get("downloaded")
+            and c.get("volume")
+            and not c.get("chapter")
+            and c["language"] == "en"
+            and c["provider"] != "adopted"
+        ]
+
+    def summary(self, mid):
+        with self.db.read_snapshot():
+            return self._summary(mid)
+
+    def _summary(self, mid):
+        result = {}
+        for chapter in self.volumes(mid):
+            vol = str(chapter["volume"])
+            embedded = json.loads(
+                self.db.get_setting("covers.embedded." + chapter["id"]) or "{}"
+            )
+            result[vol] = {
+                "verified": bool(
+                    embedded.get("verified")
+                    and embedded.get("archive") == chapter["library_sha256"]
+                ),
+                "last": self.db.get_setting(f"covers.last.{mid}.{vol}"),
+                "retry": bool(self.db.get_setting(f"covers.retry.{mid}.{vol}")),
+            }
+        return result
+
+    async def attempt(self, mid, vol, origin, attempt=0):
+        try:
+            if origin == "assembly":
+                status = await self.apply(mid, vol, "auto", notify=bool(attempt))
+            else:
+                status = await self.apply(mid, vol, "auto")
+        except Exception as exc:  # noqa: BLE001 - artwork must never fail assembly
+            logger.warning("Cover attempt failed (%s)", type(exc).__name__)
+            status = "failed"
+        self.db.save_setting(f"covers.last.{mid}.{vol}", status)
+        key = f"covers.retry.{mid}.{vol}"
+        options = self.options()
+        if options.retry and attempt < options.retry_limit and status in RETRYABLE:
+            try:
+                chapter, _ = self.book(mid, vol)
+            except (ValueError, KeyError, OSError):
+                return status
+            self.db.save_setting(
+                key,
+                json.dumps(
+                    dict(
+                        mid=mid,
+                        vol=vol,
+                        origin=origin,
+                        attempt=attempt + 1,
+                        chapter=chapter["id"],
+                        sha=chapter["library_sha256"],
+                        due=time.time() + options.retry_hours * 3600,
+                    )
+                ),
+            )
+        else:
+            self.db.delete_setting(key)
+        return status
+
+    async def retry_due(self):
+        options = self.options()
+        if not options.retry:
+            return
+        self.service.assert_mutations_allowed()
+        with self.db.connect() as conn:
+            entries = conn.execute(
+                "SELECT key,value FROM setting WHERE key GLOB 'covers.retry.*'"
+            ).fetchall()
+        for key, value in entries:
+            entry = json.loads(value)
+            if entry["due"] > time.time():
+                continue
+            async with self.queue:
+                self.service.assert_mutations_allowed()
+                options = self.options()
+                if not options.retry or self.db.get_setting(key) != value:
+                    continue
+                mid, vol, origin = entry["mid"], entry["vol"], entry["origin"]
+                if not (
+                    options.batch
+                    if origin == "batch"
+                    else options.automatic and options.assembly
+                ):
+                    continue
+                try:
+                    chapter, _ = self.book(mid, vol)
+                except (ValueError, KeyError, OSError):
+                    self.db.delete_setting(key)
+                    continue
+                if (chapter["id"], chapter["library_sha256"]) != (
+                    entry["chapter"],
+                    entry["sha"],
+                ) or entry["attempt"] > options.retry_limit:
+                    self.db.delete_setting(key)
+                    continue
+                status = await self.attempt(mid, vol, origin, entry["attempt"])
+                self.history_update(
+                    mid, dict(id=uuid.uuid4().hex, total=1, results={vol: status})
+                )
+                return  # at most one remote search per tick
+
+    async def retry_loop(self):
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await self.retry_due()
+            except Exception as exc:  # noqa: BLE001 - storage may be offline
+                logger.warning("Cover retries deferred (%s)", type(exc).__name__)
+
+    async def assembled(self, mid, vol):
+        options = self.options()
+        if options.automatic and options.assembly:
+            status = await self.attempt(mid, vol, "assembly")
+            self.history_update(
+                mid, dict(id=uuid.uuid4().hex, total=1, results={vol: status})
+            )
+            return status
+        return "disabled"
+
     async def run(self, mid, volumes):
         async with self.queue:
-            history = self.history(mid)
-            run = {"total": len(volumes), "results": {}}
-            history = [run, *history[:9]]
-            self.db.save_setting("covers.history." + mid, json.dumps(history))
-            for attempt in range(2):
-                if attempt:
-                    if not self.options().retry:
-                        break
-                    volumes = [
-                        v
-                        for v, s in run["results"].items()
-                        if s in ("missing", "provider unavailable", "failed")
-                    ]
-                    if not volumes:
-                        break
-                    await asyncio.sleep(60)
-                    self.catalogue.cache.clear()
-                for vol in volumes:
-                    if not self.options().batch:
-                        return
-                    try:
-                        status = await self.apply(mid, vol, "auto")
-                    except Exception:  # noqa: BLE001 - isolate a failed volume
-                        status = "failed"
-                    run["results"][vol] = status
-                    self.db.save_setting("covers.history." + mid, json.dumps(history))
+            run = dict(id=uuid.uuid4().hex, total=len(volumes), results={})
+            self.history_update(mid, run)
+            for vol in volumes:
+                if not self.options().batch:
+                    return
+                run["results"][vol] = await self.attempt(mid, vol, "batch")
+                self.history_update(mid, run)
+
+    def state(self, mid, vol):
+        chapter, path = self.book(mid, vol)
+        discovery = self.discovery(mid, vol)
+        reference = self.db.get_setting(f"covers.isbn.{mid}.{vol}")
+        with zipfile.ZipFile(path) as archive:
+            cover = owned(archive)
+            evidence = json.loads(
+                self.db.get_setting("covers.embedded." + chapter["id"]) or "{}"
+            )
+            if (
+                not cover
+                or evidence.get("digest") != cover.comment.split(b"|")[0][-64:].decode()
+            ):
+                evidence = {}
+            return {
+                "isbn": reference or "",
+                "discovery": discovery if not reference else {},
+                "embedded": evidence,
+                "status": "embedded" if cover else "no embedded Tankarr cover",
+            }
 
 
 def register_covers(app, service, metadata, validate):
@@ -290,8 +568,9 @@ def register_covers(app, service, metadata, validate):
     @app.get("/api/covers/preview/{digest}")
     async def preview_cover(digest: str):
         try:
-            content = covers.catalogue.image(digest)
-            info = await asyncio.to_thread(inspect_image, content, covers.options())
+            async with covers.preview_slots:
+                content = covers.catalogue.image(digest)
+                info = await asyncio.to_thread(inspect_image, content, covers.options())
             return Response(content, media_type="image/" + info["format"].lower())
         except (ValueError, OSError) as exc:
             raise HTTPException(404, "Search again") from exc
@@ -316,25 +595,19 @@ def register_covers(app, service, metadata, validate):
                     )
                 ):
                     raise ValueError("Invalid dimensions")
-                covers.db.save_setting("covers.options", options.model_dump_json())
-                covers.db.save_setting(
-                    "covers.edition." + mid, edition.model_dump_json()
+                covers.db.apply_setting_changes(
+                    {
+                        "covers.options": options.model_dump_json(),
+                        "covers.edition." + mid: edition.model_dump_json(),
+                    }
                 )
             if action in ("batch", "retry"):
                 service.assert_mutations_allowed()
                 if not covers.options().batch:
                     raise ValueError("Enable batch processing")
                 if mid not in covers.jobs or covers.jobs[mid].done():
-                    volumes = sorted(
-                        {
-                            str(c["volume"])
-                            for c in covers.db.list_all_chapters(mid)
-                            if c.get("downloaded")
-                            and c.get("volume")
-                            and not c.get("chapter")
-                            and c["language"] == "en"
-                        }
-                    )
+                    summary = covers.summary(mid)
+                    volumes = sorted(summary)
                     if action == "retry":
                         last = {}
                         for run in reversed(covers.history(mid)):
@@ -342,13 +615,8 @@ def register_covers(app, service, metadata, validate):
                         volumes = [
                             v
                             for v in volumes
-                            if last.get(v)
-                            in (
-                                "failed",
-                                "missing",
-                                "provider unavailable",
-                                "review edition or quality",
-                            )
+                            if (summary[v]["last"] or last.get(v))
+                            in (*RETRYABLE, REVIEW)
                         ]
                     covers.jobs[mid] = asyncio.create_task(covers.run(mid, volumes))
             if action in ("status", "save", "batch", "retry"):
@@ -356,6 +624,7 @@ def register_covers(app, service, metadata, validate):
                     options=covers.options(),
                     edition=covers.edition(mid),
                     history=covers.history(mid),
+                    volumes=await asyncio.to_thread(covers.summary, mid),
                     running=mid in covers.jobs and not covers.jobs[mid].done(),
                 )
             vol = metadata._resolve_volume_key(mid, validate(body["volume"]))
@@ -364,23 +633,30 @@ def register_covers(app, service, metadata, validate):
                 raw = str(body.get("isbn", "")).strip()
                 if raw and not isbn13(raw):
                     raise HTTPException(422, "Check the ISBN-13 checksum")
-                covers.db.save_setting(f"covers.isbn.{mid}.{vol}", isbn13(raw))
+                covers.db.apply_setting_changes(
+                    {f"covers.isbn.{mid}.{vol}": isbn13(raw)},
+                    delete_keys=[f"covers.discovery.{mid}.{vol}"],
+                )
                 return {
                     "status": "Reference ISBN saved" if raw else "Using catalogue ISBN"
                 }
             if action == "state":
-                _, path = covers.book(mid, vol)
-                with zipfile.ZipFile(path) as archive:
-                    return {
-                        "isbn": covers.db.get_setting(f"covers.isbn.{mid}.{vol}") or "",
-                        "status": "embedded"
-                        if owned(archive)
-                        else "no embedded Tankarr cover",
-                    }
+                return await asyncio.to_thread(covers.state, mid, vol)
             if action == "search":
                 rows, errors = await covers.search(mid, vol)
                 return dict(rows=rows, errors=errors)
-            return {"status": await covers.apply(mid, vol, action, body.get("digest"))}
+            if (
+                action == "select"
+                and (mid, vol, body.get("digest")) not in covers.previews
+            ):
+                raise HTTPException(
+                    409, "Search this volume again before choosing a cover"
+                )
+            status = await covers.apply(mid, vol, action, body.get("digest"))
+            covers.db.save_setting(f"covers.last.{mid}.{vol}", status)
+            return {"status": status}
+        except TimeoutError as exc:
+            raise HTTPException(504, "Catalogue search timed out") from exc
         except (KeyError, ValueError, TypeError, OSError, zipfile.BadZipFile) as exc:
             raise HTTPException(
                 409,

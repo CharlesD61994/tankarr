@@ -2522,6 +2522,10 @@ class MetadataService:
                 ),
             }
             previous = previous_by_volume.get(key)
+            previous_data = (previous or {}).get("data") or {}
+            if previous_data.get("cover_edition") and not matched:
+                for field in ("cover_edition", "cover_profile", "isbn", "publisher"):
+                    volume_data[field] = previous_data.get(field)
             artwork = await self._select_volume_artwork(
                 manga,
                 key,
@@ -3250,6 +3254,7 @@ class MetadataService:
                 from tankarr.portable import save_original
 
                 await asyncio.to_thread(save_original, self.settings, stored, content)
+                stored["original_sha256"] = hashlib.sha256(content).hexdigest()
             artwork = self._with_displaced_automatic(
                 {
                     **stored,
@@ -4731,6 +4736,9 @@ class MetadataService:
     def _apply_artwork_metadata(
         target: dict[str, Any], artwork: dict[str, Any] | None
     ) -> None:
+        target["artwork_original_sha256"] = (
+            artwork.get("original_sha256") if artwork else None
+        )
         target["artwork_source"] = artwork.get("source") if artwork else None
         target["artwork_source_url"] = artwork.get("source_url") if artwork else None
         target["artwork_source_width"] = (
@@ -4871,6 +4879,7 @@ class MetadataService:
             return None
         data = metadata.get("data", {})
         for field in (
+            "original_sha256",
             "source_width",
             "source_height",
             "source_bytes",

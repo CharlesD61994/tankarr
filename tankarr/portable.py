@@ -74,7 +74,10 @@ def refresh_xml(old, new, count):
             root.append(node)
         else:
             existing.text = node.text
-    root.find("PageCount").text = str(count)
+    total = root.find("PageCount")
+    if total is None:
+        total = ET.SubElement(root, "PageCount")
+    total.text = str(count)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
@@ -96,7 +99,9 @@ def adjust(data, count, had, add, displaced):
         else:
             original = str(index - had)
             page.set("Image", str(index + add - had))
-            if add and "FrontCover" in page.get("Type", "").split(","):
+            if add and "FrontCover" in (
+                part.strip() for part in page.get("Type", "").split(",")
+            ):
                 displaced[original] = page.attrib["Type"]
                 page.set("Type", "Other")
             if not add and original in displaced:
@@ -247,5 +252,6 @@ def save_original(settings, stored, content):
             f.flush()
             os.fsync(f.fileno())
             temporary.replace(directory / key)
+            fsync_directory(directory)
         finally:
             temporary.unlink(missing_ok=True)

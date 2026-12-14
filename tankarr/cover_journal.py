@@ -105,6 +105,13 @@ class CoverJournal:
             with db.write_snapshot():
                 self._check()
                 commit(digest)
+                # A metadata-only refresh changes the archive hash, not the
+                # verified front page. Carry its proof forward in this commit.
+                evidence_key = "covers.embedded." + self.chapter["id"]
+                evidence = json.loads(db.get_setting(evidence_key) or "{}")
+                if evidence.get("archive") == before and digest != before:
+                    evidence["archive"] = digest
+                    db.save_setting(evidence_key, json.dumps(evidence))
                 # The decision and ledger are committed by the same SQLite transaction.
                 state["committed"] = True
                 db.save_setting(key, json.dumps(state))
