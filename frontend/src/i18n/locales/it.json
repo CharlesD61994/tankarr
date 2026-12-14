@@ -1953,6 +1953,7 @@
   "Catalogue match: {title}": "Corrispondenza nel catalogo: {title}",
   "Catalogue match, already in the library: {title}": "Corrispondenza nel catalogo, già nella libreria: {title}",
   "No exact catalogue match: choose a work": "Nessuna corrispondenza esatta nel catalogo: scegli un'opera",
+  "Several exact catalogue matches: choose a work": "Più corrispondenze esatte nel catalogo: scegli un'opera",
   "Not found in the catalogue": "Non trovata nel catalogo",
   "Catalogue search failed: {error}": "Ricerca nel catalogo non riuscita: {error}",
   "Catalogue: {matched} matched, {choose} need a choice, {missing} not found.": "Catalogo: {matched} abbinate, {choose} da scegliere, {missing} non trovate.",

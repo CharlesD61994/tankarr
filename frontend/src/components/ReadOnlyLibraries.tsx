@@ -95,7 +95,11 @@ function matchLabel(match: CatalogueMatch) {
       ? t("Catalogue match, already in the library: {title}", { title: work.title })
       : t("Catalogue match: {title}", { title: work?.title ?? "" });
   }
-  if (match.status === "choose") return t("No exact catalogue match: choose a work");
+  if (match.status === "choose") {
+    return match.candidates.filter((item) => item.exact).length > 1
+      ? t("Several exact catalogue matches: choose a work")
+      : t("No exact catalogue match: choose a work");
+  }
   if (match.status === "not_found") return t("Not found in the catalogue");
   return t("Catalogue search failed: {error}", { error: match.error ?? "" });
 }
@@ -119,6 +123,8 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
   const [catalogue, setCatalogue] = useState<Record<string, CatalogueChoice>>({});
   const [matches, setMatches] = useState<Record<string, CatalogueMatch>>({});
   const [matchSummary, setMatchSummary] = useState<MatchSummary | null>(null);
+  // Groups whose target the operator set by hand; catalogue matching keeps them.
+  const [decided, setDecided] = useState<Set<string>>(new Set());
   const [language, setLanguage] = useState("en");
   const [monitor, setMonitor] = useState(false);
   const [result, setResult] = useState<AdoptResult | null>(null);
@@ -187,6 +193,7 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
     setCatalogue({});
     setMatches({});
     setMatchSummary(null);
+    setDecided(new Set());
     setSelected(
       new Set(
         preselect
@@ -268,8 +275,10 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
   const newGroups = scan ? scan.groups.filter((group) => group.mapping === "new") : [];
 
   // Proposes catalogue works for every group without a library series. A
-  // confident match is pre-selected, the others list their candidates; the
-  // operator can change any of them and nothing is adopted until Adopt.
+  // confident match is pre-selected, the others list their candidates. A group
+  // left without a work (not found, failed search) gets no target, so Adopt
+  // waits for an explicit choice or deselection instead of creating a local
+  // series. Targets the operator set by hand are kept across reruns.
   const matchCatalogue = () =>
     run(async () => {
       if (!scan) return;
@@ -284,8 +293,7 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
       const nextCatalogue: Record<string, CatalogueChoice> = {};
       for (const match of found) {
         const group = byKey.get(match.key);
-        // A choice the operator already made is kept.
-        if (!group || (targets[match.key] ?? "") !== initialTarget(group)) continue;
+        if (!group || decided.has(match.key)) continue;
         const works = match.candidates.filter((item) => !item.in_library);
         const confident = match.candidates.find((item) => item.id === match.confident);
         if (confident?.in_library && confident.library_manga_id) {
@@ -293,6 +301,8 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
         } else if (works.length) {
           nextTargets[match.key] = CATALOGUE;
           nextCatalogue[match.key] = { query: group.title, results: works, id: confident && !confident.in_library ? confident.id : "" };
+        } else {
+          nextTargets[match.key] = "";
         }
       }
       setTargets((current) => ({ ...current, ...nextTargets }));
@@ -311,7 +321,10 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
       return next;
     });
 
+  const decide = (key: string) => setDecided((current) => (current.has(key) ? current : new Set(current).add(key)));
+
   const chooseTarget = (group: ReadOnlyGroup, value: string) => {
+    decide(group.key);
     setTargets((current) => ({ ...current, [group.key]: value }));
     if (value === CATALOGUE && !catalogue[group.key]) {
       setCatalogue((current) => ({ ...current, [group.key]: { query: group.title, results: null, id: "" } }));
@@ -327,6 +340,7 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
       if (query.length < 2) return;
       const response = await api.search(query);
       const works = (response.works ?? []).filter((work) => work.provider === "catalogue");
+      decide(key);
       updateCatalogue(key, { results: works, id: works[0]?.id ?? "" });
     });
 
@@ -604,7 +618,10 @@ export default function ReadOnlyLibraries({ library }: { library: Manga[] }) {
                         className="input"
                         value={search.id}
                         aria-label={t("Catalogue work")}
-                        onChange={(event) => updateCatalogue(group.key, { id: event.target.value })}
+                        onChange={(event) => {
+                          decide(group.key);
+                          updateCatalogue(group.key, { id: event.target.value });
+                        }}
                         disabled={busy}
                       >
                         {search.id ? null : <option value="">{t("Choose a work…")}</option>}

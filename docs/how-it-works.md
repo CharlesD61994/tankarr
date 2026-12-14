@@ -620,9 +620,13 @@ guarantee.
   choose from, and the group cannot be adopted until you choose a work or
   another target. A result that is already in the library is marked; an exact
   match of that kind selects the existing series instead of adding the work
-  again. A search that fails is reported for its group only. Matching records
-  nothing: every proposal can be changed, and nothing is adopted until you
-  press **Adopt**.
+  again. The preview says whether a group has several exact matches or none.
+  A search that fails is reported for its group only. A group that is not
+  found or whose search fails is left without a target: choose one, such as
+  **Create new local series**, or deselect it before adopting. A target you
+  chose yourself is kept when you match again. Matching records nothing:
+  every proposal can be changed, and nothing is adopted until you press
+  **Adopt**.
 - **Adopt** records each volume and each loose chapter as owned at its
   original path. New series are created unmonitored, and adopting starts no
   search, grab or download. **Monitor the adopted series** is off by default;

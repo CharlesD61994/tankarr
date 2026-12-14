@@ -152,6 +152,38 @@ def test_a_catalogue_error_for_one_group_does_not_fail_the_others():
     assert result["summary"]["matched"] == 1
 
 
+def test_a_mixed_batch_reports_each_group_on_its_own():
+    search, _calls = fake_search(
+        {
+            "Exact": [record(60, "Exact")],
+            "Broken": RuntimeError("503 Service Unavailable"),
+            "Twins": [record(61, "Twins"), record(62, "Twins")],
+        }
+    )
+    result = run(
+        [
+            {"key": "a", "title": "Exact"},
+            {"key": "b", "title": "Broken"},
+            {"key": "c", "title": "Unknown"},
+            {"key": "d", "title": "Twins"},
+        ],
+        search,
+    )
+    exact, broken, unknown, twins = result["matches"]
+    assert (exact["status"], exact["confident"]) == ("matched", "mb:60")
+    assert (broken["status"], broken["candidates"]) == ("error", [])
+    assert (unknown["status"], unknown["candidates"]) == ("not_found", [])
+    # Two exact matches are never a confident pick; both stay marked exact.
+    assert (twins["status"], twins["confident"]) == ("choose", None)
+    assert [item["exact"] for item in twins["candidates"]] == [True, True]
+    assert result["summary"] == {
+        "matched": 1,
+        "choose": 1,
+        "not_found": 1,
+        "error": 1,
+    }
+
+
 def test_a_work_already_in_the_library_is_marked():
     search, _calls = fake_search({"Owned": [record(60, "Owned"), record(61, "Own")]})
     [match] = run([{"key": "k", "title": "Owned"}], search, owners={"60": "series-60"})[

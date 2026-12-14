@@ -149,7 +149,7 @@ it("pre-selects confident catalogue matches and lists candidates for the rest", 
     { key: "Missing", title: "Missing" },
   ]);
   const targets = screen.getAllByRole("combobox", { name: "Target series" }) as HTMLSelectElement[];
-  expect(targets.map((target) => target.value)).toEqual(["__catalogue_work__", "__catalogue_work__", "__new_local_series__"]);
+  expect(targets.map((target) => target.value)).toEqual(["__catalogue_work__", "__catalogue_work__", ""]);
   const [confident, loose] = screen.getAllByRole("combobox", { name: "Catalogue work" }) as HTMLSelectElement[];
   expect(confident.value).toBe("mb:377");
   expect(loose.value).toBe("");
@@ -158,6 +158,9 @@ it("pre-selects confident catalogue matches and lists candidates for the rest", 
   expect(adopt.disabled).toBe(true);
   expect(api.readOnlyLibraryAdoptJob).not.toHaveBeenCalled();
   fireEvent.change(loose, { target: { value: "mb:6" } });
+  // "Missing" was not found: it has no target until the operator picks one.
+  expect(adopt.disabled).toBe(true);
+  fireEvent.change(targets[2], { target: { value: "__new_local_series__" } });
   expect(adopt.disabled).toBe(false);
   fireEvent.click(adopt);
   await waitFor(() => expect(api.readOnlyLibraryAdoptJob).toHaveBeenCalled());
@@ -165,6 +168,68 @@ it("pre-selects confident catalogue matches and lists candidates for the rest", 
     { key: "Shelf Copy", catalogue: { id: "mb:377", language: "en" } },
     { key: "Loose Ends", catalogue: { id: "mb:6", language: "en" } },
     { key: "Missing", new_series: { title: "Missing", language: "en", authors: [] } },
+  ]);
+});
+
+it("never turns failed or unknown lookups into local series and keeps deliberate choices on rerun", async () => {
+  vi.spyOn(api, "readOnlyLibraryScanJob").mockResolvedValue(
+    job("scan", preview([group("Exact", "new"), group("Broken", "new"), group("Unknown", "new"), group("Twins", "new")])),
+  );
+  const work = (id: string, title: string, exact: boolean): CatalogueMatchCandidate => ({
+    id, external_id: id.slice(3), title, native_title: null, alternate_titles: [], year: 2001, cover_url: null, authors: [],
+    in_library: false, library_manga_id: null, exact,
+  });
+  const match = vi.spyOn(api, "readOnlyLibraryCatalogueMatches").mockResolvedValue({
+    matches: [
+      { key: "Exact", title: "Exact", status: "matched", confident: "mb:1", candidates: [work("mb:1", "Exact", true)], error: null },
+      { key: "Broken", title: "Broken", status: "error", confident: null, candidates: [], error: "503 Service Unavailable" },
+      { key: "Unknown", title: "Unknown", status: "not_found", confident: null, candidates: [], error: null },
+      {
+        key: "Twins", title: "Twins", status: "choose", confident: null,
+        candidates: [work("mb:2", "Twins", true), work("mb:3", "Twins", true)], error: null,
+      },
+    ],
+    summary: { matched: 1, choose: 1, not_found: 1, error: 1 },
+  });
+  renderPanel();
+  fireEvent.click(await screen.findByRole("button", { name: "Scan" }));
+  const matchButton = await screen.findByRole("button", { name: "Match new series in the catalogue" });
+  fireEvent.click(matchButton);
+  expect(await screen.findByText("Catalogue: 1 matched, 1 need a choice, 1 not found.")).toBeTruthy();
+  expect(screen.getByText("Catalogue search failed: 503 Service Unavailable")).toBeTruthy();
+  expect(screen.getByText("Not found in the catalogue")).toBeTruthy();
+  // Several exact matches read differently from no exact match.
+  expect(screen.getByText("Several exact catalogue matches: choose a work")).toBeTruthy();
+  expect(screen.queryByText("No exact catalogue match: choose a work")).toBeNull();
+
+  const targets = () => screen.getAllByRole("combobox", { name: "Target series" }) as HTMLSelectElement[];
+  expect(targets().map((target) => target.value)).toEqual(["__catalogue_work__", "", "", "__catalogue_work__"]);
+  const adopt = screen.getByRole("button", { name: "Adopt 4 selected" }) as HTMLButtonElement;
+  expect(adopt.disabled).toBe(true);
+
+  // Explicit choices: a local series for the failed lookup, deselect the
+  // unknown title, pick one of the twins.
+  fireEvent.change(targets()[1], { target: { value: "__new_local_series__" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Unknown" }));
+  const twins = () => (screen.getAllByRole("combobox", { name: "Catalogue work" }) as HTMLSelectElement[])[1];
+  expect(twins().value).toBe("");
+  fireEvent.change(twins(), { target: { value: "mb:3" } });
+
+  // A rerun keeps every deliberate choice.
+  fireEvent.click(matchButton);
+  await waitFor(() => expect(match).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(matchButton.hasAttribute("disabled")).toBe(false));
+  expect(targets().map((target) => target.value)).toEqual(["__catalogue_work__", "__new_local_series__", "", "__catalogue_work__"]);
+  expect(twins().value).toBe("mb:3");
+
+  const ready = screen.getByRole("button", { name: "Adopt 3 selected" }) as HTMLButtonElement;
+  expect(ready.disabled).toBe(false);
+  fireEvent.click(ready);
+  await waitFor(() => expect(api.readOnlyLibraryAdoptJob).toHaveBeenCalled());
+  expect(vi.mocked(api.readOnlyLibraryAdoptJob).mock.calls[0][1]).toEqual([
+    { key: "Exact", catalogue: { id: "mb:1", language: "en" } },
+    { key: "Broken", new_series: { title: "Broken", language: "en", authors: [] } },
+    { key: "Twins", catalogue: { id: "mb:3", language: "en" } },
   ]);
 });
 
