@@ -627,6 +627,7 @@ class GrimmoryReader:
         username: str,
         password: str,
         *,
+        library_path: str = "/data/comics",
         api_url: str | None = None,
         client: httpx.AsyncClient | None = None,
     ):
@@ -634,6 +635,9 @@ class GrimmoryReader:
         self.api_url = (api_url or base_url).rstrip("/")
         self.username = username
         self.password = password
+        # Same scope as the library scanner: only files under the path at
+        # which Grimmory sees Tankarr's library are candidates.
+        self.library_path = library_path.rstrip("/")
         self._client = client
 
     async def series_url(
@@ -668,17 +672,21 @@ class GrimmoryReader:
             payload = response.json() or []
             if not isinstance(payload, list):
                 raise ValueError("Grimmory returned an invalid book list")
-            managed_paths = _managed_path_index(
-                {book["relative_path"] for book in managed_books}
-            )
-            matches: dict[str, dict[str, str]] = {}
-            series_names: set[str] = set()
+            # Exact absolute path under the configured library root, like the
+            # scanner: another library holding the same relative path under a
+            # different root is never a candidate.
+            targets = {
+                f"{self.library_path}/{book['relative_path']}": book["relative_path"]
+                for book in managed_books
+            }
+            # Only the primary file identifies a book. In one-book-per-folder
+            # mode the other volumes are alternative formats of the first one;
+            # linking them would open the wrong volume.
+            candidates: dict[str, dict[str, str]] = {}
             for book in payload:
                 if not isinstance(book, dict):
                     continue
-                relative = _managed_relative_path(
-                    grimmory_book_path(book), managed_paths
-                )
+                relative = targets.get(grimmory_book_path(book))
                 book_id = str(book.get("id") or "")
                 if not relative or not book_id:
                     continue
@@ -688,6 +696,17 @@ class GrimmoryReader:
                     if isinstance(metadata, dict)
                     else ""
                 )
+                candidates.setdefault(relative, {})[book_id] = name
+            matches: dict[str, dict[str, str]] = {}
+            series_names: set[str] = set()
+            ambiguous = 0
+            for relative, found in candidates.items():
+                # Several Grimmory books for one file (overlapping library
+                # folders): no link rather than whichever came last.
+                if len(found) != 1:
+                    ambiguous += 1
+                    continue
+                ((book_id, name),) = found.items()
                 if name:
                     series_names.add(name)
                 # The book's own page, like Stump: it shows the metadata and
@@ -701,7 +720,11 @@ class GrimmoryReader:
                 return {
                     "available": False,
                     "matched_books": len(books),
-                    "reason": "Grimmory has not indexed this series yet",
+                    "reason": (
+                        "The managed books map to several Grimmory books"
+                        if ambiguous
+                        else "Grimmory has not indexed this series yet"
+                    ),
                 }
             if len(series_names) > 1:
                 return {
@@ -800,6 +823,10 @@ async def resolve_reader_link(
                 url,
                 username,
                 password,
+                library_path=str(
+                    getattr(settings, "reader_library_path", "/data/comics")
+                    or "/data/comics"
+                ),
                 api_url=getattr(settings, "reader_internal_url", None) or None,
                 client=kavita_client,
             ).series_url(manga, managed_books)

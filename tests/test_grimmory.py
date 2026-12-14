@@ -145,6 +145,34 @@ def patch_transport(monkeypatch: pytest.MonkeyPatch, module: str, fake: FakeGrim
     monkeypatch.setattr(f"{module}.async_client", factory)
 
 
+def add_downloaded_chapter(database: Any, first: Path, name: str) -> Path:
+    """A second downloaded book (``chapter-2``) next to ``first``."""
+
+    second = first.with_name(name)
+    second.write_bytes(b"book")
+    database.upsert_chapters(
+        "m1",
+        [
+            {
+                "id": "chapter-2",
+                "manga_id": "m1",
+                "volume": "1",
+                "chapter": "2",
+                "title": "",
+                "language": "en",
+                "provider": "test",
+                "groups": [],
+                "publish_at": "2026-01-02T00:00:00+00:00",
+                "source_url": "https://example.test/chapter-2",
+                "pages": 10,
+                "version": 1,
+            }
+        ],
+    )
+    database.mark_chapter_downloaded("chapter-2", second)
+    return second
+
+
 def grimmory_reader_settings(tmp_path: Path):
     settings, database = seed(tmp_path)
     settings.reader_kind = "grimmory"
@@ -251,28 +279,7 @@ async def test_unindexed_series_is_reported(tmp_path: Path):
 async def test_books_in_several_series_are_not_linked_arbitrarily(tmp_path: Path):
     settings, database = grimmory_reader_settings(tmp_path)
     first = seed_downloaded_book(settings, database)
-    second = first.with_name("Blue Period - Chapter 2.cbz")
-    second.write_bytes(b"book")
-    database.upsert_chapters(
-        "m1",
-        [
-            {
-                "id": "chapter-2",
-                "manga_id": "m1",
-                "volume": "1",
-                "chapter": "2",
-                "title": "",
-                "language": "en",
-                "provider": "test",
-                "groups": [],
-                "publish_at": "2026-01-02T00:00:00+00:00",
-                "source_url": "https://example.test/chapter-2",
-                "pages": 10,
-                "version": 1,
-            }
-        ],
-    )
-    database.mark_chapter_downloaded("chapter-2", second)
+    second = add_downloaded_chapter(database, first, "Blue Period - Chapter 2.cbz")
     root = settings.library_dir
     fake = FakeGrimmory(
         [
@@ -294,7 +301,7 @@ async def test_books_in_several_series_are_not_linked_arbitrarily(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_books_are_matched_by_the_full_relative_path_suffix(tmp_path: Path):
+async def test_books_are_matched_by_exact_path_under_the_library_root(tmp_path: Path):
     settings, database = grimmory_reader_settings(tmp_path)
     relative = (
         seed_downloaded_book(settings, database)
@@ -306,8 +313,9 @@ async def test_books_are_matched_by_the_full_relative_path_suffix(tmp_path: Path
         [
             # Same file name in another series folder: never a match.
             grimmory_book(5, f"{ROOT}/Other Series/{name}", series="Other"),
-            # A different mount prefix still matches by the complete suffix.
-            grimmory_book(7, f"/srv/library/{relative}"),
+            grimmory_book(7, f"{ROOT}/{relative}"),
+            # Same relative path under another root: outside the library path.
+            grimmory_book(9, f"/srv/library/{relative}", series="Elsewhere"),
         ]
     )
     async with httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)) as c:
@@ -315,7 +323,100 @@ async def test_books_are_matched_by_the_full_relative_path_suffix(tmp_path: Path
             settings, database, None, "m1", kavita_client=c
         )
     assert link["available"] is True
+    assert link["title"] == "Blue Period"
     assert [book["book_id"] for book in link["books"]] == ["7"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", [1, -1])
+async def test_same_relative_path_in_two_libraries_links_the_configured_root(
+    tmp_path: Path, order: int
+):
+    settings, database = grimmory_reader_settings(tmp_path)
+    relative = (
+        seed_downloaded_book(settings, database)
+        .relative_to(settings.library_dir)
+        .as_posix()
+    )
+    # Two libraries hold the same CBZ path and series name; whichever Grimmory
+    # lists last, only the book under the configured root is linked.
+    fake = FakeGrimmory(
+        [
+            grimmory_book(7, f"{ROOT}/{relative}", library_id=1),
+            grimmory_book(42, f"/books/archive/{relative}", library_id=3),
+        ][::order]
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)) as c:
+        link = await resolve_reader_link(
+            settings, database, None, "m1", kavita_client=c
+        )
+    assert link["available"] is True
+    assert link["books"] == [
+        {"chapter_id": "chapter-1", "book_id": "7", "url": f"{BROWSER}/book/7"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_one_file_indexed_as_two_books_is_left_unlinked(tmp_path: Path):
+    settings, database = grimmory_reader_settings(tmp_path)
+    first = seed_downloaded_book(settings, database)
+    second = add_downloaded_chapter(database, first, "Blue Period - Chapter 2.cbz")
+    root = settings.library_dir
+    first_path = f"{ROOT}/{first.relative_to(root).as_posix()}"
+    second_path = f"{ROOT}/{second.relative_to(root).as_posix()}"
+    # Overlapping library folders index chapter 1 twice under different ids.
+    fake = FakeGrimmory(
+        [
+            grimmory_book(7, first_path, library_id=1),
+            grimmory_book(8, second_path, library_id=1),
+            grimmory_book(42, first_path, library_id=3),
+        ]
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)) as c:
+        link = await resolve_reader_link(
+            settings, database, None, "m1", kavita_client=c
+        )
+    assert link["available"] is True
+    assert link["books"] == [
+        {"chapter_id": "chapter-2", "book_id": "8", "url": f"{BROWSER}/book/8"}
+    ]
+
+    fake.books = [
+        grimmory_book(7, first_path, library_id=1),
+        grimmory_book(42, first_path, library_id=3),
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)) as c:
+        link = await resolve_reader_link(
+            settings, database, None, "m1", kavita_client=c
+        )
+    assert link["available"] is False
+    assert link.get("books") is None
+    assert link["reason"] == "The managed books map to several Grimmory books"
+
+
+@pytest.mark.asyncio
+async def test_grouped_folder_links_only_the_primary_volume(tmp_path: Path):
+    settings, database = grimmory_reader_settings(tmp_path)
+    first = seed_downloaded_book(settings, database)
+    second = add_downloaded_chapter(database, first, "Blue Period - Chapter 2.cbz")
+    root = settings.library_dir
+    # One book per folder: chapter 2 is an alternative format of book 3, whose
+    # primary file is chapter 1. Book 3 opens chapter 1, so chapter 2 gets no
+    # book link; and no other book claims either file.
+    grouped = grimmory_book(3, f"{ROOT}/{first.relative_to(root).as_posix()}")
+    grouped["alternativeFormats"] = [
+        {"filePath": f"{ROOT}/{second.relative_to(root).as_posix()}"}
+    ]
+    fake = FakeGrimmory([grouped])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)) as c:
+        link = await resolve_reader_link(
+            settings, database, None, "m1", kavita_client=c
+        )
+    assert link["available"] is True
+    assert link["books"] == [
+        {"chapter_id": "chapter-1", "book_id": "3", "url": f"{BROWSER}/book/3"}
+    ]
+    assert link["matched_books"] == 1
 
 
 @pytest.mark.asyncio

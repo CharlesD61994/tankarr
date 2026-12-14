@@ -481,13 +481,16 @@ Create the Grimmory library with the organization mode **one book per file**
 (`BOOK_PER_FILE`). Tankarr keeps every book and chapter of a series in one
 folder, and in one-book-per-folder mode Grimmory attaches all of them to a
 single book as alternative formats. Tankarr then counts them as indexed, but
-warns on the System page and links each file to that one book.
+warns on the System page. Only the book's primary file gets a book link; the
+other files have none, because that book opens the primary file.
 
 Grimmory has no series IDs: it groups books by their series name. Tankarr
-matches its downloaded files to Grimmory's books by exact file path, never by
-title, links each book to its Grimmory book page, and links the series to the
-Grimmory series page when all matched books share one series name. Tankarr does
-not publish metadata or covers to Grimmory.
+matches its downloaded files to Grimmory's books by exact file path under the
+library path, never by title. A file that Grimmory indexes as more than one book
+(overlapping library folders) gets no link. Tankarr links each book to its
+Grimmory book page, and links the series to the Grimmory series page when all
+matched books share one series name. Tankarr does not publish metadata or
+covers to Grimmory.
 
 ### Kavita
 
