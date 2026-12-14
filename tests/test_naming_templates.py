@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 from pydantic import ValidationError
@@ -14,7 +15,7 @@ from tankarr.naming import (
     series_directory_name,
     validate_template,
 )
-from tankarr.readers import template_url
+from tankarr.readers import resolve_reader_link, template_url
 from tankarr.service import LibraryRenameError
 from tests.test_organization import add_legacy_download, chapter, make_service, manga
 
@@ -326,3 +327,36 @@ async def test_a_new_library_takes_the_configured_templates(tmp_path):
     assert database.get_setting("__library_naming_templates") == (
         NamingTemplates(*SERIES_ONLY).stamp
     )
+
+
+@pytest.mark.asyncio
+async def test_reader_follows_the_applied_folder_only(tmp_path):
+    db, service, ch, path = await organized(tmp_path)
+    service.settings.reader_kind = "url"
+    service.settings.reader_series_url_template = "https://reader.example/{folder}"
+    configure(service, *SERIES_ONLY)
+    preview = await service.rename_library()
+
+    async def current_url():
+        link = await resolve_reader_link(service.settings, db, None, ch["manga_id"])
+        return unquote(link["url"])
+
+    assert await current_url() == f"https://reader.example/{path.parent.name}"
+    await service.rename_library(snapshot=preview["snapshot"])
+    assert await current_url() == "https://reader.example/Example Series"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cover", [True, False])
+async def test_changed_artwork_invalidates_preview(tmp_path, cover):
+    db, service, ch, path = await organized(tmp_path)
+    configure(service, *SERIES_ONLY)
+    preview = await service.rename_library()
+    artwork = path.parent / "cover.jpg" if cover else path.with_suffix(".jpg")
+    artwork.write_bytes(b"changed after preview")
+
+    with pytest.raises(ValueError, match="stale"):
+        await service.rename_library(snapshot=preview["snapshot"])
+    assert artwork.read_bytes() == b"changed after preview"
+    assert path.is_file()
+    assert db.get_chapter(ch["id"])["library_path"] == str(path)

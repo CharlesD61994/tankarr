@@ -460,7 +460,8 @@ this layout, for example to `{Series}` and `{Series} {Volume} {Chapter}
 `{Language}`, so two releases of a series can never share a name.
 
 Changing a template renames nothing by itself; the library keeps its current
-layout until you apply the change. `GET /api/library/naming/preview` lists
+layout until you apply the change. Stump and URL reader links follow the
+applied folder. Changes to a cover or poster invalidate the preview. `GET /api/library/naming/preview` lists
 every proposed book and artwork move and every collision: two series that
 would share a folder, a destination that already exists, or artwork that would
 overwrite other artwork. A preview with a collision cannot be applied.

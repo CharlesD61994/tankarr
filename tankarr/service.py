@@ -73,6 +73,7 @@ from tankarr.monitoring import (
     terminal_monitor_mode,
 )
 from tankarr.naming import (
+    LIBRARY_NAMING_APPLIED_SETTING,
     LIBRARY_NAMING_FORMAT,
     LIBRARY_NAMING_VERSION,
     NamingTemplates,
@@ -258,7 +259,6 @@ LOCAL_CONTENT_FINGERPRINT_VERSION = b"tankarr-local-pages-v1\0"
 READER_ARTWORK_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 MANAGED_ARTWORK_SUFFIXES = {*READER_ARTWORK_SUFFIXES, ".tbn"}
 # Naming templates the library files were last laid out with.
-LIBRARY_NAMING_APPLIED_SETTING = "__library_naming_templates"
 
 
 def _update_local_content_fingerprint(
@@ -6512,6 +6512,8 @@ class TankarrService:
                     )
                 )
             paths = {root, root / ".tankarr-library-id"}
+            for source, destination in sidecar_pairs:
+                paths.update((source, destination))
             for _manga, _chapter, source, destination in snapshot_candidates:
                 paths.update((source, destination))
             files = []
@@ -6697,18 +6699,9 @@ class TankarrService:
         database = getattr(self, "database", None)
         if database is None:
             return self._configured_naming()
-        stored = database.get_setting(LIBRARY_NAMING_APPLIED_SETTING)
-        if stored is None:
-            # A library without tracked files takes the configured templates
-            # at once; an existing one keeps the layout its files have. The
-            # choice is saved by the next organization pass, never by a read.
-            stored = (
-                ""
-                if database.list_downloaded_chapters()
-                else self._configured_naming().stamp
-            )
-            self._applied_naming_unsaved = True
-        self._applied_naming_cache = NamingTemplates.from_stamp(stored)
+        self._applied_naming_cache, self._applied_naming_unsaved = (
+            self._configured_naming().applied_layout(database)
+        )
         return self._applied_naming_cache
 
     def _set_applied_naming(self, naming: NamingTemplates) -> None:

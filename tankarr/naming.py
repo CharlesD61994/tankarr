@@ -5,9 +5,13 @@ import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from tankarr.source_numbering import numbered_prologue
 from tankarr.torrent_sources import EXTERNAL_IMPORT_PROVIDERS
+
+if TYPE_CHECKING:
+    from tankarr.database import Database
 
 WINDOWS_RESERVED = {
     "CON",
@@ -24,6 +28,7 @@ UNKNOWN_SERIES = "Unknown Series"
 UNKNOWN_VOLUME = "Unknown"
 UNKNOWN_LANGUAGE = "und"
 NUMBER_WIDTH = 3
+LIBRARY_NAMING_APPLIED_SETTING = "__library_naming_templates"
 LIBRARY_NAMING_VERSION = 2
 LIBRARY_NAMING_FORMAT = (
     "{Series} ({Authors})/{Series} - v{Volume} c{Chapter} [{Language}].cbz"
@@ -261,6 +266,16 @@ class NamingTemplates:
     @property
     def stamp(self) -> str:
         return "" if self.is_default else f"{self.folder}|{self.file}"
+
+    def applied_layout(self, database: Database) -> tuple[NamingTemplates, bool]:
+        """Return the layout on disk and whether it still needs to be saved."""
+        stored = database.get_setting(LIBRARY_NAMING_APPLIED_SETTING)
+        if stored is not None:
+            return self.from_stamp(stored), False
+        # Unstamped libraries with existing files predate custom templates.
+        if not self.is_default and database.list_downloaded_chapters():
+            return NamingTemplates(), True
+        return self, True
 
     @classmethod
     def from_stamp(cls, stamp: str | None) -> NamingTemplates:

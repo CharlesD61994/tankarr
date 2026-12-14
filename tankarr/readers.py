@@ -768,6 +768,10 @@ async def resolve_reader_link(
     manga = await asyncio.to_thread(database.get_manga, manga_id)
     if kind == "none":
         return {**base, "reason": "No reader shortcut is configured"}
+    if kind in {"url", "stump"}:
+        naming, _ = await asyncio.to_thread(
+            NamingTemplates.from_settings(settings).applied_layout, database
+        )
     if kind == "url":
         template = str(getattr(settings, "reader_series_url_template", "") or "")
         if not template:
@@ -779,9 +783,7 @@ async def resolve_reader_link(
             **base,
             "configured": True,
             "available": True,
-            "url": template_url(
-                template, manga, NamingTemplates.from_settings(settings)
-            ),
+            "url": template_url(template, manga, naming),
         }
     managed_books = await asyncio.to_thread(
         _managed_library_books, settings, database, manga_id
@@ -807,7 +809,7 @@ async def resolve_reader_link(
                 ),
                 api_url=getattr(settings, "reader_internal_url", None) or None,
                 client=kavita_client,
-                naming=NamingTemplates.from_settings(settings),
+                naming=naming,
             ).series_url(manga, managed_books)
         except Exception as exc:  # noqa: BLE001 - the reader is optional
             return {
