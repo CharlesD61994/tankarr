@@ -562,10 +562,10 @@ resume point per series, the book and the page, and the series page then offers
 
 ## External readers
 
-Komga, Kavita, Stump and any reader that opens a folder of CBZ files can read
-the library directly. Tankarr can manage Komga and Stump, asking them to scan
-after downloads and publishing covers to them, without ever touching reading
-progress. See [Readers](integrations.md#readers).
+Komga, Kavita, Stump, Grimmory and any reader that opens a folder of CBZ files
+can read the library directly. Tankarr can manage Komga, Stump and Grimmory,
+asking them to scan after downloads and publishing covers to Komga and Stump,
+without ever touching reading progress. See [Readers](integrations.md#readers).
 
 ## Library Import
 
@@ -611,6 +611,22 @@ guarantee.
   as Add Series would, without a first search. When several series match a
   name, for example two editions of one work, the preview says so and waits
   for your choice. Duplicates are reported, never chosen for you.
+- **Match new series in the catalogue** searches the catalogue for every group
+  that matches no series in the library, up to 200 per request and a few
+  searches at a time, and summarizes how many were matched, need a choice or
+  were not found. A work is pre-selected only when exactly one result's title
+  or alternative title equals the group's name, ignoring case, accents,
+  punctuation and spacing. Otherwise up to five results are listed for you to
+  choose from, and the group cannot be adopted until you choose a work or
+  another target. A result that is already in the library is marked; an exact
+  match of that kind selects the existing series instead of adding the work
+  again. The preview says whether a group has several exact matches or none.
+  A search that fails is reported for its group only. A group that is not
+  found or whose search fails is left without a target: choose one, such as
+  **Create new local series**, or deselect it before adopting. A target you
+  chose yourself is kept when you match again. Matching records nothing:
+  every proposal can be changed, and nothing is adopted until you press
+  **Adopt**.
 - **Adopt** records each volume and each loose chapter as owned at its
   original path. New series are created unmonitored, and adopting starts no
   search, grab or download. **Monitor the adopted series** is off by default;
@@ -641,13 +657,13 @@ would have to unpack or render them first, and Tankarr does not keep such
 copies of a read-only book. A book whose folder is not mounted, or whose file
 is gone, opens as unavailable instead of failing.
 
-Komga and Stump do not see adopted books through Tankarr. Tankarr keeps those
+Komga, Stump and Grimmory do not see adopted books through Tankarr. Tankarr keeps those
 readers in sync with the managed library only. Showing an adopted book there
 would mean placing a copy or a link to it inside the managed library, where
 organizing, replacing and deleting files could then reach it, or creating and
 driving a reader library on the read-only folder, whose scans and metadata
 features Tankarr does not control. To read a collection there, add its folder
-to Komga or Stump yourself as a separate library, mounted read-only.
+to Komga, Stump or Grimmory yourself as a separate library, mounted read-only.
 
 ## Audit files
 

@@ -1358,7 +1358,7 @@ export type ReaderBookmark = {
 };
 
 export type ReaderLink = {
-  reader: "tankarr" | "komga" | "kavita" | "stump" | "url" | "none";
+  reader: "tankarr" | "komga" | "kavita" | "stump" | "grimmory" | "url" | "none";
   label?: string;
   configured: boolean;
   available: boolean;
@@ -1492,6 +1492,34 @@ export type AdoptGroupRequest = {
   target_manga_id?: string;
   new_series?: { title: string; language: string; authors?: string[] };
   catalogue?: { id: string; language: string };
+};
+
+export type CatalogueMatchCandidate = {
+  id: string;
+  external_id: string;
+  title: string;
+  native_title: string | null;
+  alternate_titles: string[];
+  year: number | null;
+  cover_url: string | null;
+  authors: string[];
+  in_library: boolean;
+  library_manga_id: string | null;
+  exact: boolean;
+};
+
+export type CatalogueMatch = {
+  key: string;
+  title: string;
+  status: "matched" | "choose" | "not_found" | "error";
+  confident: string | null;
+  candidates: CatalogueMatchCandidate[];
+  error: string | null;
+};
+
+export type CatalogueMatchResult = {
+  matches: CatalogueMatch[];
+  summary: Record<"matched" | "choose" | "not_found" | "error", number>;
 };
 
 export type AdoptResult = {
