@@ -1,6 +1,6 @@
 # Couvertures anglaises et CBZ portables
 
-Sur la branche `feature/portable-covers`, l’automatisation est facultative et désactivée au départ. Une couverture anglaise et un ISBN identifient une édition de référence. Ils ne certifient ni le texte, ni les droits, ni la traduction des chapitres. Voir le [rapport de provenance](official-translations.fr.md), les [essais publics](portable-covers-essais.fr.md) et le [déploiement Coolify](coolify-portable.fr.md).
+Sur la branche `feature/portable-covers`, l’automatisation est facultative et désactivée au départ. Une couverture anglaise et un ISBN identifient une édition de référence. Ils ne certifient ni le texte, ni les droits, ni la traduction des chapitres. Voir le [bilan de l’audit](audit-portable-covers.fr.md), le [rapport de provenance](official-translations.fr.md), les [essais publics](portable-covers-essais.fr.md) et le [déploiement Coolify](coolify-portable.fr.md).
 
 ## Premier essai
 
