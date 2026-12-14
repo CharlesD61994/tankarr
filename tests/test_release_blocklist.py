@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from tankarr.app import create_app
 from tankarr.config import Settings
 from tankarr.database import Database
+from tankarr.sabnzbd import SABnzbdError
 from tankarr.torrents import TorrentManager
 from tests.test_importer import provision_library_identity
 from tests.test_torrents import (
@@ -75,12 +76,14 @@ async def test_failed_usenet_release_stays_blocked_after_discard_and_on_other_in
     sab.state = {
         "where": "history",
         "status": "Failed",
-        "fail_message": "Aborted, cannot be completed",
+        "fail_message": "Aborted, cannot be completed https://example.test/a?apikey=fixture-secret",
         "cat": "tankarr",
     }
 
     await manager.poll_once()
     assert database.get_torrent_download(job["id"])["status"] == "failed"
+    assert "fixture-secret" not in database.get_torrent_download(job["id"])["message"]
+    assert "fixture-secret" not in manager.release_blocklist()[0]["reason"]
     await manager.discard(job["id"], delete_files=False)
 
     # The same NZB, posted on another indexer: another GUID, same title and size.
@@ -215,9 +218,19 @@ def test_blocklist_api_lists_and_removes_entries(tmp_path: Path):
     database = Database(settings.database_path)
     database.initialize()
     seed(database)
-    database.block_failed_release(
-        {**usenet_release(), "manga_id": "kamui"}, "SABnzbd: failed"
-    )
+    post = {
+        **usenet_release(),
+        "manga_id": "kamui",
+        "info_hash": "a" * 40,
+        "title": "Kamui.Vol.1",
+    }
+    for item in (
+        post,
+        {**post, "info_hash": "b" * 40, "indexer": "altHUB", "title": "kamui vol 1"},
+        {**post, "info_hash": "c" * 40, "size_bytes": post["size_bytes"] + 1},
+        {**post, "info_hash": "d" * 40, "protocol": "torrent"},
+    ):
+        database.block_failed_release(item, "SABnzbd: failed")
 
     with TestClient(create_app(settings)) as client:
         listed = client.get("/api/release-blocklist")
@@ -229,4 +242,53 @@ def test_blocklist_api_lists_and_removes_entries(tmp_path: Path):
     assert listed.json()[0]["reason"] == "SABnzbd: failed"
     assert removed.status_code == 204
     assert missing.status_code == 404
-    assert after.json() == []
+    assert {row["info_hash"] for row in after.json()} == {"c" * 40, "d" * 40}
+    assert not database.failed_release_blocks([post])
+
+
+@pytest.mark.asyncio
+async def test_refused_retry_keeps_the_block(tmp_path: Path):
+    database = _database(tmp_path)
+    failed = _prowlarr_item(usenet_release(), info_hash="a" * 40)
+    sab = FakeSAB(tmp_path / "download")
+    sab.configured = False
+    manager = _manager(tmp_path, database, failed, sab=sab)
+    job = _usenet_job(database, failed)
+    database.update_torrent_download(job["id"], status="failed")
+    database.block_failed_release(job, "failed")
+    with pytest.raises(SABnzbdError, match="not configured"):
+        await manager.retry(job["id"])
+    assert database.failed_release_blocks([failed])
+
+
+@pytest.mark.parametrize(
+    ("title", "other"), [("斗罗大陆 1", "斗破苍穹 1"), ("...", "...")]
+)
+def test_unrelated_or_empty_title_keys_do_not_link_posts(tmp_path: Path, title, other):
+    database = _database(tmp_path)
+    post = {**usenet_release(), "title": title, "info_hash": "a" * 40}
+    database.block_failed_release(post, "failed")
+    assert not database.failed_release_blocks(
+        [{**post, "title": other, "info_hash": "b" * 40}]
+    )
+
+
+def test_upgrade_backs_up_before_creating_release_blocklist(tmp_path: Path):
+    database = _database(tmp_path)
+    with database.connect() as connection:
+        connection.execute("DROP TABLE release_blocklist")
+        connection.execute("PRAGMA user_version=13")
+    backups = []
+
+    def backup():
+        with database.connect() as connection:
+            backups.append(
+                connection.execute(
+                    "SELECT name FROM sqlite_master WHERE name='release_blocklist'"
+                ).fetchone()
+            )
+
+    database.initialize(before_migration=backup)
+    database.initialize(before_migration=backup)
+    assert backups == [None]
+    assert database.list_release_blocklist() == []

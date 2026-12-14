@@ -1252,7 +1252,9 @@ class TorrentManager:
             status, progress, message = (
                 "failed",
                 1.0,
-                f"SABnzbd: {state.get('fail_message') or 'download failed'}"[:300],
+                redact_secrets(
+                    f"SABnzbd: {state.get('fail_message') or 'download failed'}"
+                )[:300],
             )
             if job.get("status") != "failed":
                 # Missing articles or a failed unpack stay missing when the
@@ -1656,7 +1658,7 @@ class TorrentManager:
 
     def unblock_release(self, info_hash: str) -> None:
         self.service.assert_mutations_allowed()
-        if not self.database.unblock_failed_release({"info_hash": info_hash}):
+        if not self.database.unblock_failed_release(info_hash):
             raise KeyError(info_hash)
 
     async def retry(self, download_id: int) -> dict[str, Any]:
@@ -1665,8 +1667,6 @@ class TorrentManager:
             job = self.database.get_torrent_download(download_id)
             if job["status"] not in {"failed", "review"}:
                 raise ValueError("Only failed or review downloads can be retried")
-            # A manual retry is the operator overruling the blocklist.
-            self.database.unblock_failed_release(job)
             if self._is_direct(job):
                 if not self.direct_available:
                     raise ValueError("Internet Archive is disabled in Settings")

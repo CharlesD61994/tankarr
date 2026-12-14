@@ -573,11 +573,13 @@ refused if anything changed since the preview.
   blocklisted: SABnzbd reporting the job failed (missing articles, a failed
   unpack), or a magnet whose metadata never arrived. Automatic searches skip a
   blocklisted release even after its job is discarded, and a Usenet entry also
-  covers the same post on another indexer (same title and exact size). Torrents
+  covers the same post on another indexer (same normalized title and exact positive size). Torrents
   match by hash only. Interactive search still lists the release with its
-  **Blocklisted** badge (hover for the reason). Grabbing it there, or **Retry download**, is the
-  operator's override, and Retry removes the entry. `GET /api/release-blocklist`
-  lists the entries and `DELETE /api/release-blocklist/{info_hash}` removes one.
+  **Blocklisted** badge (hover for the reason). You can override the block with
+  an interactive grab. `GET /api/release-blocklist` lists the entries.
+  An accepted **Retry download** or `DELETE /api/release-blocklist/{info_hash}`
+  clears the release, including matching Usenet posts on other indexers.
+  A refused retry keeps the block in place.
 - `downloads_paused`, set through `PUT /api/settings`, holds pending chapter
   downloads across restarts: active chapters finish, local imports continue,
   and setting it back to `false` resumes the queue. The automatic searches have

@@ -36,6 +36,7 @@ from tankarr.library_snapshot import (
     install_revision_triggers,
 )
 from tankarr.numbering_reconciliation import reconcile_numbering
+from tankarr.redaction import redact_secrets
 from tankarr.series_category import known_category
 from tankarr.series_summary import publication_summary
 from tankarr.series_unit import is_volume_release, select_releases
@@ -839,7 +840,7 @@ def utc_now() -> str:
 def release_title_key(title: object) -> str:
     """Release title with case and punctuation removed, for blocklist matches."""
 
-    return " ".join(re.findall(r"[0-9a-z]+", str(title or "").casefold()))
+    return " ".join(re.findall(r"[^\W_]+", _canonical_local_text(title)))
 
 
 def _canonical_local_text(value: object) -> str:
@@ -1010,7 +1011,7 @@ def clean_release_title(value: object) -> str:
 
 # Increment whenever initialize adds or changes a schema migration. The marker is
 # committed only after initialization succeeds; upgrades are backed up beforehand.
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 
 class Database:
@@ -10046,7 +10047,7 @@ class Database:
         with self.connect() as connection:
             row = connection.execute(
                 """
-                SELECT manga_id, title, language, size_bytes,
+                SELECT manga_id, title, language, size_bytes, info_hash, protocol,
                        volume_hint AS volume, chapter_hint AS chapter
                 FROM torrent_download WHERE id=?
                 """,
@@ -10070,6 +10071,8 @@ class Database:
                 raise ValueError(
                     "Only failed, review, or completed torrents can be retried"
                 )
+            # A refused retry must leave the block in place. Commit both changes together.
+            self._clear_release_blocks(connection, row)
         return self.get_torrent_download(download_id)
 
     def block_failed_release(self, job: dict[str, Any], reason: str) -> None:
@@ -10089,7 +10092,7 @@ class Database:
                     int(job.get("size_bytes") or 0),
                     job.get("indexer"),
                     job.get("manga_id"),
-                    reason[:300],
+                    redact_secrets(reason)[:300],
                     utc_now(),
                 ),
             )
@@ -10128,7 +10131,9 @@ class Database:
         by_title = {
             (row["title_key"], int(row["size_bytes"])): row
             for row in rows
-            if row["protocol"] == "usenet" and int(row["size_bytes"]) > 0
+            if row["protocol"] == "usenet"
+            and row["title_key"]
+            and int(row["size_bytes"]) > 0
         }
         matches: dict[str, dict[str, Any]] = {}
         for release in releases:
@@ -10155,23 +10160,33 @@ class Database:
                 ).fetchall()
             ]
 
-    def unblock_failed_release(self, job: dict[str, Any]) -> int:
-        """Forget a release, and for Usenet the same post on other indexers."""
-
-        with self.connect() as connection:
-            removed = connection.execute(
-                "DELETE FROM release_blocklist WHERE info_hash=?",
-                (str(job.get("info_hash") or "").casefold(),),
-            ).rowcount
-            if str(job.get("protocol") or "") == "usenet" and int(
-                job.get("size_bytes") or 0
-            ):
-                removed += connection.execute(
+    @staticmethod
+    def _clear_release_blocks(connection: sqlite3.Connection, row: sqlite3.Row) -> None:
+        connection.execute(
+            "DELETE FROM release_blocklist WHERE info_hash=?", (row["info_hash"],)
+        )
+        if row["protocol"] == "usenet" and int(row["size_bytes"] or 0) > 0:
+            key = release_title_key(row["title"])
+            if key:
+                connection.execute(
                     "DELETE FROM release_blocklist WHERE protocol='usenet' "
                     "AND title_key=? AND size_bytes=?",
-                    (release_title_key(job.get("title")), int(job["size_bytes"])),
-                ).rowcount
-        return removed
+                    (key, row["size_bytes"]),
+                )
+
+    def unblock_failed_release(self, info_hash: str) -> bool:
+        """Resolve the stored identity before deleting a post across indexers."""
+
+        with self.write_snapshot(), self.connect() as connection:
+            row = connection.execute(
+                "SELECT info_hash, protocol, title, size_bytes FROM release_blocklist "
+                "WHERE info_hash=?",
+                (info_hash.casefold(),),
+            ).fetchone()
+            if row is None:
+                return False
+            self._clear_release_blocks(connection, row)
+            return True
 
     def delete_torrent_download(self, download_id: int) -> None:
         with self.connect() as connection:
