@@ -263,6 +263,15 @@ class NamingTemplates:
         return "" if self.is_default else f"{self.folder}|{self.file}"
 
     @classmethod
+    def from_stamp(cls, stamp: str | None) -> NamingTemplates:
+        """Inverse of ``stamp``; ``|`` is never valid inside a template."""
+
+        folder, _, file = str(stamp or "").partition("|")
+        if not folder or not file:
+            return cls()
+        return cls(folder=folder, file=file)
+
+    @classmethod
     def from_settings(cls, settings: object) -> NamingTemplates:
         return cls(
             folder=str(

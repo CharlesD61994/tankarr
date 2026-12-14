@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     library_dir: Path = Path("data/library")
     # Series folder and file name templates; the defaults are naming v2.
-    # Changing either moves every library file on the next startup.
+    # Changing either renames nothing until the operator applies a preview.
     library_folder_template: str = "{Series} ({Authors})"
     library_file_template: str = "{Series} - {Volume} {Chapter} [{Language}]"
     import_dir: Path | None = None

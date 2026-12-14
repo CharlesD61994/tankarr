@@ -457,10 +457,17 @@ file names stay within the usual 255-byte limit.
 `TANKARR_LIBRARY_FOLDER_TEMPLATE` and `TANKARR_LIBRARY_FILE_TEMPLATE` change
 this layout, for example to `{Series}` and `{Series} {Volume} {Chapter}
 ({Language})`. A file template must keep `{Volume}`, `{Chapter}` and
-`{Language}`, so two releases of a series can never share a name. After a
-change, the next startup moves every tracked file to its new name with the
-same checks as any other library move, and reader links follow the new
-folders.
+`{Language}`, so two releases of a series can never share a name.
+
+Changing a template renames nothing by itself; the library keeps its current
+layout until you apply the change. `GET /api/library/naming/preview` lists
+every proposed book and artwork move and every collision: two series that
+would share a folder, a destination that already exists, or artwork that would
+overwrite other artwork. A preview with a collision cannot be applied.
+`POST /api/library/naming/apply` with the preview's `snapshot` applies an
+unchanged preview. Artwork moves with its books; if any move fails, every
+file is moved back to its original name and the rename can be retried. A new,
+empty library uses the configured templates from the start.
 
 Every CBZ carries a
 `ComicInfo.xml` with the canonical series and book data, the series folder holds

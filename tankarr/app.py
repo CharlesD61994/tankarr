@@ -110,6 +110,7 @@ from tankarr.models import (
     DownloadRequest,
     EmptyLibraryFolderDeleteRequest,
     ImportRequest,
+    LibraryNamingApplyRequest,
     LibraryOrphanDeleteRequest,
     LoginRequest,
     MangaDeletionPreview,
@@ -158,6 +159,7 @@ from tankarr.series_summary import decorate_series_summary
 from tankarr.series_units import load_series_units
 from tankarr.service import (
     FutureMonitoringUnavailable,
+    LibraryRenameError,
     LibraryUnavailable,
     RecoveryBlocked,
     SeriesRenameError,
@@ -6153,6 +6155,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return await service.delete_library_orphans(request.folders)
         except LibraryUnavailable as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.get("/api/library/naming/preview")
+    async def preview_library_naming():
+        try:
+            return await service.rename_library()
+        except LibraryUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.post("/api/library/naming/apply")
+    async def apply_library_naming(request: LibraryNamingApplyRequest):
+        try:
+            return await service.rename_library(snapshot=request.snapshot)
+        except LibraryUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except RecoveryBlocked as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except (LibraryRenameError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/library/organize")
     async def organize_library(dry_run: bool = Query(default=False)):
