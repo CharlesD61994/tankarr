@@ -314,7 +314,15 @@ async def test_an_artwork_failure_rolls_back_and_the_rename_can_be_retried(
     assert (moved.parent / "cover.jpg").read_bytes() == b"cover"
 
 
-def test_a_new_library_takes_the_configured_templates(tmp_path):
-    _database, service, _komga = make_service(tmp_path)
+@pytest.mark.asyncio
+async def test_a_new_library_takes_the_configured_templates(tmp_path):
+    database, service, _komga = make_service(tmp_path)
     configure(service, *SERIES_ONLY)
     assert service._naming() == NamingTemplates(*SERIES_ONLY)
+    assert database.get_setting("__library_naming_templates") is None
+
+    await service.organize_library()
+
+    assert database.get_setting("__library_naming_templates") == (
+        NamingTemplates(*SERIES_ONLY).stamp
+    )

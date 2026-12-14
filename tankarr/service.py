@@ -6038,6 +6038,10 @@ class TankarrService:
             )
 
         renaming = getattr(self, "_naming_override", None) is not None
+        if not dry_run and manga_ids is None and not renaming:
+            applied = self._applied_naming()
+            if getattr(self, "_applied_naming_unsaved", False):
+                self._set_applied_naming(applied)
         if manga_ids is None and not dry_run and not pending_jobs and not renaming:
             skipped = self._organization_skip(root)
             if skipped is not None:
@@ -6696,19 +6700,21 @@ class TankarrService:
         stored = database.get_setting(LIBRARY_NAMING_APPLIED_SETTING)
         if stored is None:
             # A library without tracked files takes the configured templates
-            # at once; an existing one keeps the layout its files have.
+            # at once; an existing one keeps the layout its files have. The
+            # choice is saved by the next organization pass, never by a read.
             stored = (
                 ""
                 if database.list_downloaded_chapters()
                 else self._configured_naming().stamp
             )
-            database.save_setting(LIBRARY_NAMING_APPLIED_SETTING, stored)
+            self._applied_naming_unsaved = True
         self._applied_naming_cache = NamingTemplates.from_stamp(stored)
         return self._applied_naming_cache
 
     def _set_applied_naming(self, naming: NamingTemplates) -> None:
         self.database.save_setting(LIBRARY_NAMING_APPLIED_SETTING, naming.stamp)
         self._applied_naming_cache = naming
+        self._applied_naming_unsaved = False
 
     def _organize_with_naming(
         self,
