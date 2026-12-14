@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import httpx
@@ -9,11 +10,13 @@ from fastapi.testclient import TestClient
 
 from tankarr.app import create_app
 from tankarr.config import Settings, normalize_anilist_statuses
-from tankarr.database import Database
+from tankarr.database import SCHEMA_VERSION, Database
 from tankarr.import_lists import (
     ADDED,
     ERROR,
     IN_LIBRARY,
+    REMOVED,
+    RETRY,
     SKIPPED,
     AniListImportList,
     ImportListError,
@@ -87,7 +90,7 @@ def make_settings(tmp_path: Path, **changes) -> Settings:
         "library_dir": tmp_path / "library",
         "anilist_api_url": ANILIST,
         "mangabaka_api_url": MANGABAKA,
-        "import_list_anilist_username": "reader",
+        "import_list_anilist_username": "reader-one",
     }
     values.update(changes)
     return Settings(**values)
@@ -103,7 +106,13 @@ def make_list(tmp_path: Path, services: FakeServices, **changes):
         added.append(catalogue_id)
         if catalogue_id == "900":
             raise ImportListSkip("finished work")
-        return f"series-{catalogue_id}"
+        series_id = f"series-{catalogue_id}"
+        database.upsert_manga(
+            {**manga(series_id), "provider": "catalogue", "source_id": catalogue_id},
+            "en",
+            "future",
+        )
+        return series_id
 
     import_list = AniListImportList(
         settings,
@@ -228,7 +237,7 @@ async def test_sync_adds_skips_and_remembers_every_entry(tmp_path):
     summary = await import_list.sync()
 
     assert services.list_requests[0]["variables"] == {
-        "u": "reader",
+        "u": "reader-one",
         "s": ["CURRENT", "PLANNING"],
         "chunk": 1,
     }
@@ -258,13 +267,18 @@ async def test_sync_adds_skips_and_remembers_every_entry(tmp_path):
 
 async def test_a_removed_series_is_not_added_again_and_errors_are_retried(tmp_path):
     services = FakeServices([(1, "Kept"), (2, "Flaky")], {1: [series(10)], 2: 503})
-    import_list, _, added = make_list(tmp_path, services)
+    import_list, database, added = make_list(tmp_path, services)
     first = await import_list.sync()
     assert first["added"] == 1 and len(first["errors"]) == 1
     assert added == ["10"]
 
-    # "series-10" never reached the library here, exactly as if the operator
-    # had deleted it since: it stays out. The failed entry is tried again.
+    # The operator deletes the added series: it reads as removed and stays
+    # out. The failed entry is tried again.
+    database.delete_manga_record("series-10")
+    assert {i["external_id"]: i["status"] for i in import_list.items()} == {
+        "1": REMOVED,
+        "2": ERROR,
+    }
     services.mapping[2] = [series(20)]
     second = await import_list.sync()
     assert added == ["10", "20"]
@@ -275,6 +289,149 @@ async def test_a_removed_series_is_not_added_again_and_errors_are_retried(tmp_pa
     third = await import_list.sync()
     assert third["added"] == 0 and third["previously_processed"] == 2
     assert added == ["10", "20"]
+    # A removed work is the operator's decision, not a failed match: an
+    # explicit retry leaves it alone.
+    assert import_list.retry_skipped() == 0
+    assert {i["external_id"]: i["status"] for i in import_list.items()} == {
+        "1": REMOVED,
+        "2": ADDED,
+    }
+
+
+async def test_a_skipped_entry_is_retried_only_on_request(tmp_path):
+    services = FakeServices([(1, "Unmatched"), (2, "Also")], {1: 404, 2: 404})
+    import_list, _, added = make_list(tmp_path, services)
+    first = await import_list.sync()
+    assert [item["anilist_id"] for item in first["skipped"]] == [1, 2]
+
+    # MangaBaka gains the mapping; a plain sync does not look again.
+    services.mapping = {1: [series(10)], 2: [series(20)]}
+    second = await import_list.sync()
+    assert second["previously_processed"] == 2 and added == []
+
+    # Retry one entry by id, then the rest.
+    assert import_list.retry_skipped(["1"]) == 1
+    statuses = {i["external_id"]: i["status"] for i in import_list.items()}
+    assert statuses == {"1": RETRY, "2": SKIPPED}
+    third = await import_list.sync()
+    assert third["added"] == 1 and added == ["10"]
+    assert import_list.retry_skipped() == 1
+    fourth = await import_list.sync()
+    assert fourth["added"] == 1 and added == ["10", "20"]
+    assert {i["status"] for i in import_list.items()} == {ADDED}
+
+
+async def test_history_is_scoped_to_the_anilist_account(tmp_path):
+    services = FakeServices(
+        [(1, "Shared"), (2, "Unmatched")], {1: [series(10)], 2: 404}
+    )
+    import_list, database, added = make_list(tmp_path, services)
+    await import_list.sync()
+    database.delete_manga_record("series-10")  # the operator removes it
+    assert {i["status"] for i in import_list.items()} == {REMOVED, SKIPPED}
+
+    # A new user name starts with an empty history: the removal and the skip
+    # of the first account do not carry over.
+    import_list.settings.import_list_anilist_username = "Reader-Two"
+    assert import_list.items() == []
+    services.mapping[2] = [series(20)]
+    summary = await import_list.sync()
+    assert summary["previously_processed"] == 0
+    assert summary["added"] == 2 and added == ["10", "10", "20"]
+    assert services.list_requests[-1]["variables"]["u"] == "Reader-Two"
+
+    # User names are case-insensitive; switching back restores the old ledger.
+    import_list.settings.import_list_anilist_username = "reader-two"
+    assert {i["status"] for i in import_list.items()} == {ADDED}
+    import_list.settings.import_list_anilist_username = "reader-one"
+    statuses = {i["external_id"]: i["status"] for i in import_list.items()}
+    assert statuses["2"] == SKIPPED
+    # series-10 is in the library again (added for reader-two), so
+    # reader-one's entry points at a live series once more.
+    assert statuses["1"] == ADDED
+
+
+async def test_two_anilist_ids_for_one_work_add_it_once(tmp_path):
+    services = FakeServices(
+        [(1, "Main"), (2, "Spin-off entry")],
+        {1: [series(10)], 2: [series(99, state="merged", merged_with=10)]},
+    )
+    import_list, database, added = make_list(tmp_path, services)
+
+    preview = await import_list.preview()
+    assert [item["catalogue_id"] for item in preview["would_add"]] == ["10"]
+    assert preview["already_in_library"] == 1
+
+    summary = await import_list.sync()
+    assert added == ["10"]
+    assert summary["added"] == 1 and summary["already_in_library"] == 1
+    items = {i["external_id"]: i for i in import_list.items()}
+    assert items["1"]["status"] == ADDED and items["2"]["status"] == IN_LIBRARY
+    assert items["1"]["manga_id"] == items["2"]["manga_id"] == "series-10"
+
+    # Removing the work marks both entries removed; neither re-adds it.
+    database.delete_manga_record("series-10")
+    assert {i["status"] for i in import_list.items()} == {REMOVED}
+    again = await import_list.sync()
+    assert again["previously_processed"] == 2 and added == ["10"]
+
+
+async def test_preview_reports_the_first_sync_without_writing(tmp_path):
+    services = FakeServices(
+        [(1, "New"), (2, "Owned"), (3, "Unknown"), (4, "Flaky")],
+        {1: [series(10)], 2: [series(20)], 3: 404, 4: 503},
+    )
+    import_list, database, added = make_list(tmp_path, services)
+    database.upsert_manga(
+        {**manga("owned"), "provider": "catalogue", "source_id": "20"}, "en", "all"
+    )
+
+    preview = await import_list.preview()
+    assert preview["fetched"] == 4
+    assert preview["would_add"] == [
+        {"anilist_id": 1, "title": "New", "catalogue_id": "10"}
+    ]
+    assert preview["added"] == 0 and preview["already_in_library"] == 1
+    assert [item["anilist_id"] for item in preview["skipped"]] == [3]
+    assert [item["anilist_id"] for item in preview["errors"]] == [4]
+    assert added == [] and import_list.items() == []
+    assert import_list.last_run_at is None and import_list.last_result is None
+
+    summary = await import_list.sync()
+    assert summary["added"] == 1 and added == ["10"]
+
+
+def test_schema_12_upgrades_with_existing_data(tmp_path):
+    path = tmp_path / "tankarr.db"
+    database = Database(path)
+    database.initialize()
+    database.upsert_manga(
+        {**manga("kept"), "provider": "catalogue", "source_id": "77"}, "en", "all"
+    )
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE import_list_item")
+        connection.execute("PRAGMA user_version=12")
+    backups: list[bool] = []
+
+    upgraded = Database(path)
+    upgraded.initialize(before_migration=lambda: backups.append(True))
+
+    assert backups == [True]
+    assert upgraded.get_manga("kept")["title"] == "Example"
+    assert upgraded.catalogue_identity_owners()["77"] == "kept"
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        columns = [
+            row[1] for row in connection.execute("PRAGMA table_info(import_list_item)")
+        ]
+    assert columns[:3] == ["provider", "account", "external_id"]
+    upgraded.record_import_list_item(
+        "anilist", "reader-one", "5", status=IN_LIBRARY, manga_id="kept"
+    )
+    assert upgraded.import_list_items("anilist", "reader-one")[0]["status"] == (
+        IN_LIBRARY
+    )
+    assert upgraded.import_list_items("anilist", "reader-two") == []
 
 
 @pytest.mark.parametrize(
@@ -332,7 +489,14 @@ def test_the_sync_endpoint_adds_through_add_new_and_lists_items(tmp_path, monkey
             return source._normalize(catalogue_payload())
 
         monkeypatch.setattr(source, "get_series", get_series)
-        settings.import_list_anilist_username = "reader"
+        settings.import_list_anilist_username = "reader-one"
+
+        # The preview of the first sync adds nothing.
+        preview = client.post("/api/import-lists/anilist/preview")
+        assert preview.status_code == 200, preview.text
+        assert [item["catalogue_id"] for item in preview.json()["would_add"]] == ["377"]
+        assert app.state.database.catalogue_identity_owners().get("377") is None
+        assert client.get("/api/import-lists/anilist").json()["items"] == []
 
         response = client.post("/api/import-lists/anilist/sync")
         assert response.status_code == 200, response.text
@@ -365,3 +529,15 @@ def test_the_sync_endpoint_adds_through_add_new_and_lists_items(tmp_path, monkey
         # Running again finds nothing new and adds nothing twice.
         again = client.post("/api/import-lists/anilist/sync").json()
         assert again["added"] == 0 and again["previously_processed"] == 2
+
+        # An explicit retry queues the skipped entry again.
+        bad = client.post(
+            "/api/import-lists/anilist/retry", json={"external_ids": ["x; drop"]}
+        )
+        assert bad.status_code == 422
+        retry = client.post("/api/import-lists/anilist/retry", json={})
+        assert retry.status_code == 200 and retry.json() == {"queued": 1}
+        listing = client.get("/api/import-lists/anilist").json()
+        by_id = {item["external_id"]: item for item in listing["items"]}
+        assert by_id["3"]["status"] == RETRY
+        assert by_id["105778"]["account"] == "reader-one"

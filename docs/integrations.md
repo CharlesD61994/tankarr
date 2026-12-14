@@ -586,16 +586,44 @@ an API key. A private list or an unknown user stops the sync with an error.
   (`TANKARR_IMPORT_LIST_MONITOR_MODE`, default `future`: new releases only, no
   backlog search). A finished work cannot be monitored for new releases, so
   with `future` or `all` it is skipped.
-- Every entry handled is remembered. A series you later remove from Tankarr is
-  not added again, even though it is still on the AniList list. Only entries
-  that failed for a temporary reason (a catalogue that did not answer) are
-  tried again on the next sync.
+- Every entry handled is remembered with one of these outcomes:
+  - `added`: Tankarr added the work.
+  - `in_library`: the work was already there, for example because another
+    AniList entry of the same work added it first (two AniList IDs can map to
+    one MangaBaka work; it is added once).
+  - `removed`: the work was added or found, and you have since removed it from
+    Tankarr. It is not added again, even though it is still on the AniList
+    list. Add it by hand from **Add New** if you change your mind.
+  - `skipped`: the entry could not be matched (MangaBaka does not know the
+    AniList ID or maps it to several works) or Add New refused it. It stays
+    skipped until you press **Retry skipped**, for example after the
+    catalogue has been corrected. **Retry skipped** never touches `removed`
+    entries.
+  - `error`: a temporary failure (a catalogue that did not answer). It is tried
+    again on the next sync without any action.
+- **History is kept per AniList user name** (case-insensitive). Changing the
+  user name starts with an empty history: the new account's list is matched
+  from scratch, so a work you removed while importing another account's list
+  can be added again if it is on the new list. Switching back to the earlier
+  user name finds its history intact.
+- **Preview** reads the list and matches it exactly like a sync, then shows
+  what would be added, what is already in the library and what would be
+  skipped, without adding or recording anything. Use it before the first sync.
+  A finished work that the monitor mode refuses is only reported as skipped by
+  the real sync.
 
 The list is synced every 12 hours (`TANKARR_IMPORT_LIST_INTERVAL_HOURS`) and
 on **Sync now**, which also appears as **Import lists** under
-**System → Scheduled tasks**. `GET /api/import-lists/anilist` lists every entry
-handled with its outcome; `POST /api/import-lists/anilist/sync` runs a sync and
-returns what it fetched, added, found already in the library and skipped.
+**System → Scheduled tasks**. The API:
+
+- `GET /api/import-lists/anilist` lists every entry of the current user name
+  with its outcome.
+- `POST /api/import-lists/anilist/preview` returns what a sync would add
+  (`would_add`) without writing anything.
+- `POST /api/import-lists/anilist/sync` runs a sync and returns what it
+  fetched, added, found already in the library and skipped.
+- `POST /api/import-lists/anilist/retry` queues skipped entries for the next
+  sync: all of them, or only `{"external_ids": ["105778"]}`.
 
 ## Translation fallback
 

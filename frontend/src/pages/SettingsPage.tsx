@@ -1315,6 +1315,40 @@ export default function SettingsPage() {
     }
   };
 
+  const previewImportList = async () => {
+    setImportListSync("…");
+    try {
+      const result = await api.previewAniListImportList();
+      const titles = result.would_add
+        .slice(0, 10)
+        .map((item) => item.title || String(item.anilist_id))
+        .join("; ");
+      setImportListSync(
+        t("Preview, nothing added: {fetched} on the list · {count} would be added · {existing} already in the library · {skipped} skipped · {errors} failed{details}", {
+          fetched: result.fetched,
+          count: result.would_add.length,
+          existing: result.already_in_library,
+          skipped: result.skipped.length,
+          errors: result.errors.length,
+          details: titles ? ` (${titles})` : "",
+        }),
+      );
+    } catch (caught) {
+      setImportListSync(String(caught));
+    }
+  };
+
+  const retrySkippedImports = async () => {
+    setImportListSync("…");
+    try {
+      await api.retrySkippedAniListImports();
+    } catch (caught) {
+      setImportListSync(String(caught));
+      return;
+    }
+    await syncImportList();
+  };
+
   const testProwlarr = async (keys: string[]) => {
     setProwlarrTest("…");
     setProwlarrIndexers([]);
@@ -1789,7 +1823,23 @@ export default function SettingsPage() {
                 >
                   <Icon name="refresh" size={14} /> {t("Sync now")}
                 </button>
-                <p className="muted small">{t("Uses the saved settings.")}</p>
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  disabled={importListSync === "…"}
+                  onClick={() => void previewImportList()}
+                >
+                  {t("Preview")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  disabled={importListSync === "…"}
+                  onClick={() => void retrySkippedImports()}
+                >
+                  {t("Retry skipped")}
+                </button>
+                <p className="muted small">{t("Uses the saved settings. Preview lists what a sync would add without adding it. Retry skipped matches the skipped entries again, for example after a MangaBaka correction; removed series stay removed. History is kept per AniList user name.")}</p>
                 {importListSync ? (
                   <p className="muted small setting-test-result">{importListSync}</p>
                 ) : null}

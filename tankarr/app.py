@@ -115,6 +115,7 @@ from tankarr.models import (
     DismissAlertRequest,
     DownloadRequest,
     EmptyLibraryFolderDeleteRequest,
+    ImportListRetryRequest,
     ImportRequest,
     LibraryOrphanDeleteRequest,
     LoginRequest,
@@ -2741,6 +2742,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ImportListError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/import-lists/anilist/preview")
+    async def preview_anilist_import_list():
+        """A dry run: what a sync would add now, with nothing written."""
+
+        if not import_list.enabled:
+            raise HTTPException(
+                status_code=409,
+                detail="Save an AniList user name under Settings first",
+            )
+        try:
+            return await import_list.preview()
+        except ImportListBusy as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ImportListError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/import-lists/anilist/retry")
+    async def retry_anilist_import_list(request: ImportListRetryRequest | None = None):
+        """Queue skipped entries for the next sync (after a catalogue fix)."""
+
+        if not import_list.enabled:
+            raise HTTPException(
+                status_code=409,
+                detail="Save an AniList user name under Settings first",
+            )
+        external_ids = request.external_ids if request is not None else None
+        queued = await run_api_blocking(import_list.retry_skipped, external_ids)
+        return {"queued": queued}
 
     @app.get("/api/search")
     async def search(q: str = Query(min_length=2, max_length=2_000)):

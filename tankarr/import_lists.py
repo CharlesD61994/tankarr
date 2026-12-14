@@ -5,9 +5,16 @@ AniList's public GraphQL API (no account, no key: the list must be public),
 each entry is mapped to its MangaBaka work by AniList id, never by title, and
 a work not yet in the library is added the way Add New adds it.
 
-Every entry handled is remembered in ``import_list_item``. A work the
-operator later removes from Tankarr is therefore not added again; only an
-entry whose last attempt hit a transient error is tried on the next run.
+Every entry handled is remembered in ``import_list_item``, per AniList
+account (the case-folded user name): changing the user name starts a new,
+empty history, and switching back finds the old one intact. Within one
+account a work the operator later removes from Tankarr reads as ``removed``
+and is not added again. An entry that could not be matched is ``skipped``
+until the operator asks for a retry (after a catalogue correction); an entry
+whose last attempt hit a transient error is tried on the next run.
+
+``preview`` runs the same matching without writing anything, so the first
+sync can be checked before it adds works.
 """
 
 from __future__ import annotations
@@ -33,8 +40,12 @@ PROVIDER = "anilist"
 # Item states persisted in import_list_item.
 ADDED = "added"
 IN_LIBRARY = "in_library"
-SKIPPED = "skipped"
-ERROR = "error"  # transient: the only state tried again
+SKIPPED = "skipped"  # unresolved match: kept until the operator retries
+REMOVED = "removed"  # derived: added, then deleted from the library
+RETRY = "retry"  # a skipped entry the operator queued again
+ERROR = "error"  # transient: tried again on the next run
+# The states a sync looks at again; every other state is final.
+PENDING = frozenset({ERROR, RETRY})
 
 # AniList allows ~90 requests per minute; the list arrives in chunks of 500.
 LIST_QUERY = (
@@ -149,6 +160,12 @@ class AniListImportList:
         return str(self.settings.import_list_anilist_username or "").strip()
 
     @property
+    def account(self) -> str:
+        """The ledger key: AniList user names are case-insensitive."""
+
+        return self.username.casefold()
+
+    @property
     def enabled(self) -> bool:
         return bool(self.username)
 
@@ -170,7 +187,20 @@ class AniListImportList:
         }
 
     def items(self) -> list[dict[str, Any]]:
-        return self.database.import_list_items(PROVIDER)
+        return self.database.import_list_items(PROVIDER, self.account)
+
+    def retry_skipped(self, external_ids: list[str] | None = None) -> int:
+        """Queue skipped entries (all, or the given AniList ids) for the next
+        sync. Removed works are the operator's choice and stay removed."""
+
+        return self.database.requeue_import_list_items(
+            PROVIDER,
+            self.account,
+            from_status=SKIPPED,
+            to_status=RETRY,
+            reason="Retry requested",
+            external_ids=external_ids,
+        )
 
     def _client(self) -> httpx.AsyncClient:
         return async_client(
@@ -248,9 +278,10 @@ class AniListImportList:
             raise ImportListSkip(reason)
         return catalogue_id
 
-    async def sync(self) -> dict[str, Any]:
-        summary: dict[str, Any] = {
-            "enabled": self.enabled,
+    @staticmethod
+    def _empty_summary(enabled: bool) -> dict[str, Any]:
+        return {
+            "enabled": enabled,
             "fetched": 0,
             "added": 0,
             "already_in_library": 0,
@@ -258,6 +289,9 @@ class AniListImportList:
             "skipped": [],
             "errors": [],
         }
+
+    async def sync(self) -> dict[str, Any]:
+        summary = self._empty_summary(self.enabled)
         if not self.enabled:
             return summary
         if self._lock.locked():
@@ -265,7 +299,7 @@ class AniListImportList:
         async with self._lock:
             self.last_run_at = datetime.now(UTC).isoformat(timespec="seconds")
             try:
-                await self._sync(summary)
+                await self._sync(summary, dry_run=False)
             except Exception as exc:
                 self.last_error = redact_secrets(f"{exc}")[:300]
                 raise
@@ -280,20 +314,42 @@ class AniListImportList:
             }
             return summary
 
-    async def _sync(self, summary: dict[str, Any]) -> None:
+    async def preview(self) -> dict[str, Any]:
+        """What the next sync would do, without adding or recording anything.
+
+        ``would_add`` lists the works that are not in the library yet. A work
+        Add New refuses later (a finished work under ``future``) still shows
+        here: that verdict needs the full catalogue record.
+        """
+
+        summary = {**self._empty_summary(self.enabled), "would_add": []}
+        if not self.enabled:
+            return summary
+        if self._lock.locked():
+            raise ImportListBusy("The AniList import list is already syncing")
+        async with self._lock:
+            await self._sync(summary, dry_run=True)
+        return summary
+
+    def _record(self, dry_run: bool, external_id: str, **fields: Any) -> None:
+        if not dry_run:
+            self.database.record_import_list_item(
+                PROVIDER, self.account, external_id, **fields
+            )
+
+    async def _sync(self, summary: dict[str, Any], *, dry_run: bool) -> None:
         async with self._client() as client:
             entries = await self.fetch_list(client)
             summary["fetched"] = len(entries)
             handled = {
-                str(item["external_id"]): str(item["status"])
-                for item in self.database.import_list_items(PROVIDER)
+                str(item["external_id"]): str(item["status"]) for item in self.items()
             }
             owners = dict(self.database.catalogue_identity_owners())
             looked_up = False
             for entry in entries:
                 external_id = str(entry["anilist_id"])
                 title = entry["title"]
-                if handled.get(external_id, ERROR) != ERROR:
+                if handled.get(external_id, ERROR) not in PENDING:
                     summary["previously_processed"] += 1
                     continue
                 if looked_up and self.lookup_interval_seconds > 0:
@@ -302,23 +358,35 @@ class AniListImportList:
                 catalogue_id: str | None = None
                 try:
                     catalogue_id = await self.resolve(client, entry["anilist_id"])
+                    # Two AniList ids can name one work: the second finds the
+                    # work the first added (or would add) and adds nothing.
                     owner = owners.get(catalogue_id)
                     if owner is not None:
-                        self.database.record_import_list_item(
-                            PROVIDER,
+                        self._record(
+                            dry_run,
                             external_id,
                             status=IN_LIBRARY,
                             title=title,
                             catalogue_id=catalogue_id,
-                            manga_id=owner,
+                            manga_id=owner or None,
                         )
                         summary["already_in_library"] += 1
+                        continue
+                    if dry_run:
+                        owners[catalogue_id] = ""
+                        summary["would_add"].append(
+                            {
+                                "anilist_id": entry["anilist_id"],
+                                "title": title,
+                                "catalogue_id": catalogue_id,
+                            }
+                        )
                         continue
                     manga_id = await self.add_work(catalogue_id)
                 except ImportListSkip as skip:
                     reason = str(skip)
-                    self.database.record_import_list_item(
-                        PROVIDER,
+                    self._record(
+                        dry_run,
                         external_id,
                         status=SKIPPED,
                         title=title,
@@ -338,8 +406,8 @@ class AniListImportList:
                     logger.warning(
                         "AniList import of %s failed: %s", external_id, reason
                     )
-                    self.database.record_import_list_item(
-                        PROVIDER,
+                    self._record(
+                        dry_run,
                         external_id,
                         status=ERROR,
                         title=title,
@@ -355,8 +423,8 @@ class AniListImportList:
                     )
                     continue
                 owners[catalogue_id] = manga_id
-                self.database.record_import_list_item(
-                    PROVIDER,
+                self._record(
+                    dry_run,
                     external_id,
                     status=ADDED,
                     title=title,

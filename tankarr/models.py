@@ -25,6 +25,16 @@ class AddMangaRequest(BaseModel):
     search_now: bool = True
 
 
+class ImportListRetryRequest(BaseModel):
+    """Skipped import-list entries to queue again; none listed means all."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    external_ids: (
+        list[Annotated[str, StringConstraints(pattern=r"^[0-9]{1,12}$")]] | None
+    ) = Field(default=None, max_length=1000)
+
+
 ManualText = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
 ]

@@ -1449,7 +1449,6 @@
   "Used only for torrent releases found through Prowlarr: qBittorrent downloads them, Tankarr imports the files into the library once validated and leaves the torrent seeding under qBittorrent's own rules (it is removed only when you discard it from Activity). Chapters from Suwayomi never go through qBittorrent.": "Usato solo per le release torrent trovate tramite Prowlarr: qBittorrent le scarica, Tankarr importa i file nella libreria una volta convalidati e lascia il torrent in seeding secondo le regole di qBittorrent (viene rimosso solo quando lo scarti da Attività). I capitoli da Suwayomi non passano mai per qBittorrent.",
   "Usenet client (SABnzbd)": "Client Usenet (SABnzbd)",
   "Username": "Nome utente",
-  "Uses the saved settings.": "Usa le impostazioni salvate.",
   "Validating & enriching…": "Convalida e arricchimento…",
   "Values set here are stored in the database and override the container environment. Sensitive credentials are stored separately in": "I valori impostati qui vengono salvati nel database e prevalgono sull'ambiente del container. Le credenziali sensibili sono conservate separatamente in",
   "Verdict": "Verdetto",
@@ -1961,5 +1960,9 @@
     "one": "{count} torrent nella categoria qBittorrent di Tankarr non è stato aggiunto da Tankarr. Scegli la sua serie per seguirlo qui e importarlo come ogni altro download.",
     "other": "{count} torrent nella categoria qBittorrent di Tankarr non sono stati aggiunti da Tankarr. Scegli la loro serie per seguirli qui e importarli come ogni altro download."
   },
-  "{fetched} on the list · {added} added · {existing} already in the library · {skipped} skipped · {errors} failed{details}": "{fetched} nella lista · {added} aggiunte · {existing} già nella libreria · {skipped} saltate · {errors} non riuscite{details}"
+  "{fetched} on the list · {added} added · {existing} already in the library · {skipped} skipped · {errors} failed{details}": "{fetched} nella lista · {added} aggiunte · {existing} già nella libreria · {skipped} saltate · {errors} non riuscite{details}",
+  "Preview": "Anteprima",
+  "Retry skipped": "Riprova le saltate",
+  "Uses the saved settings. Preview lists what a sync would add without adding it. Retry skipped matches the skipped entries again, for example after a MangaBaka correction; removed series stay removed. History is kept per AniList user name.": "Usa le impostazioni salvate. Anteprima elenca cosa aggiungerebbe una sincronizzazione senza aggiungerlo. Riprova le saltate abbina di nuovo le voci saltate, per esempio dopo una correzione su MangaBaka; le serie rimosse restano rimosse. La cronologia è tenuta per nome utente AniList.",
+  "Preview, nothing added: {fetched} on the list · {count} would be added · {existing} already in the library · {skipped} skipped · {errors} failed{details}": "Anteprima, nulla aggiunto: {fetched} nella lista · {count} verrebbero aggiunte · {existing} già nella libreria · {skipped} saltate · {errors} non riuscite{details}"
 }
