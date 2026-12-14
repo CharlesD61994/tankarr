@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from PIL import Image
 
 from tankarr import language_audit
@@ -366,7 +367,11 @@ def test_silent_first_samples_widen_to_pages_with_dialogue(tmp_path, monkeypatch
     )
 
     assert evidence["initial_sample"]["poor_english_signal"] is True
-    assert evidence["widened_sample"] == {"sampled_pages": 4, "confirmed_pages": 2}
+    assert evidence["widened_sample"] == {
+        "sampled_pages": 4,
+        "confirmed_pages": 2,
+        "dialogue_pages": 0,
+    }
     assert evidence["verdict"] == "confirmed"
     assert evidence["poor_english_signal"] is False
     assert decision["verdict"] == "confirmed"
@@ -423,3 +428,165 @@ def test_foreign_letters_on_extra_page_prevent_pack_confirmation(tmp_path, monke
     pack = [other] * 4 + [{**evidence, "automatic_decision": decision}]
     checked = language_audit.corroborate_release_language(pack)
     assert checked[-1]["automatic_decision"]["verdict"] == "review"
+
+
+# OCR of a low-resolution official page: real dialogue lines buried in art
+# noise, so the page does not confirm English on its own.
+NOISY_DIALOGUE = "I don't know what you want from me " + " ".join(
+    ["a", "x", "ok", "b", "y"] * 16
+)
+NOISY_DIALOGUE_2 = "Where were you when they said that " + " ".join(
+    ["a", "x", "ok", "b", "y"] * 16
+)
+
+
+def test_noisy_pages_with_dialogue_lines_confirm_the_book(tmp_path, monkeypatch):
+    assert language_audit.classify_english_text([NOISY_DIALOGUE])["verdict"] == "review"
+
+    evidence, decision = _audit_book(
+        tmp_path,
+        monkeypatch,
+        {3: NOISY_DIALOGUE, 10: SFX, 16: SFX, 8: NOISY_DIALOGUE_2},
+    )
+
+    assert evidence["widened_sample"]["confirmed_pages"] == 0
+    assert evidence["widened_sample"]["dialogue_pages"] == 2
+    assert evidence["verdict"] == "confirmed"
+    assert decision["verdict"] == "confirmed"
+
+
+def test_one_noisy_dialogue_page_still_requires_review(tmp_path, monkeypatch):
+    evidence, decision = _audit_book(
+        tmp_path, monkeypatch, {3: NOISY_DIALOGUE, 10: SFX, 16: SFX, 8: SFX}
+    )
+
+    assert evidence["widened_sample"]["dialogue_pages"] == 1
+    assert evidence["verdict"] == "review"
+    assert decision["verdict"] == "review"
+
+
+def test_noisy_dialogue_with_foreign_letters_still_requires_review(
+    tmp_path, monkeypatch
+):
+    evidence, decision = _audit_book(
+        tmp_path,
+        monkeypatch,
+        {3: NOISY_DIALOGUE, 10: SFX, 8: NOISY_DIALOGUE_2, 11: "Привет мир это"},
+    )
+
+    assert evidence["verdict"] == "review"
+    assert decision["verdict"] == "review"
+
+
+# Synthetic OCR transcripts of noisy pages in other Latin-script languages.
+# Each carries the English look-alikes its language has ("come", "was",
+# "will", "her", "has", "for") on top of the same art noise.
+_NOISE = " " + " ".join(["a", "x", "ok", "b", "y"] * 16)
+NOISY_FOREIGN_LATIN = {
+    "french": "Je ne sais pas ce que tu veux de moi, on était là quand",
+    "spanish": "No sé qué quieres de mí. Ella come y se va, has visto",
+    "italian": "Non so cosa vuoi da me. Come stai? Era lì quando è successo",
+    "german": "Was willst du von mir? Er will her, was hat sie gesagt",
+    "portuguese": "Não sei o que você quer de mim. Se for assim, ele come",
+    "indonesian": "Aku tidak tahu apa yang kamu mau dariku. Kita ada di sana",
+}
+
+# A watermark the scanlation group stamps on every page of an untranslated
+# raw. It holds four English function words of three letters or more.
+WATERMARK = "Please support the author and buy the volume if you can"
+
+
+@pytest.mark.parametrize("language", sorted(NOISY_FOREIGN_LATIN))
+def test_noisy_non_english_latin_dialogue_is_not_english(
+    tmp_path, monkeypatch, language
+):
+    page = NOISY_FOREIGN_LATIN[language] + _NOISE
+    evidence, decision = _audit_book(
+        tmp_path,
+        monkeypatch,
+        {index: page for index in (3, 6, 8, 10, 11, 13, 16)},
+    )
+
+    assert evidence["widened_sample"]["dialogue_pages"] == 0
+    assert evidence["verdict"] == "review"
+    assert decision["verdict"] == "review"
+
+
+def test_repeated_english_watermark_on_raw_pages_is_not_dialogue(tmp_path, monkeypatch):
+    raw = WATERMARK + "\n" + SFX
+    evidence, decision = _audit_book(
+        tmp_path,
+        monkeypatch,
+        {index: raw for index in (3, 6, 8, 10, 11, 13, 16)},
+    )
+
+    assert evidence["widened_sample"]["dialogue_pages"] == 0
+    assert evidence["verdict"] == "review"
+    assert decision["verdict"] == "review"
+
+
+def test_english_watermark_on_foreign_dialogue_is_not_dialogue(tmp_path, monkeypatch):
+    pages = {
+        index: NOISY_FOREIGN_LATIN[language] + "\n" + WATERMARK + _NOISE
+        for index, language in zip(
+            (3, 6, 8, 10, 11, 13, 16), sorted(NOISY_FOREIGN_LATIN) * 2, strict=False
+        )
+    }
+    evidence, decision = _audit_book(tmp_path, monkeypatch, pages)
+
+    assert evidence["widened_sample"]["dialogue_pages"] == 0
+    assert decision["verdict"] == "review"
+
+
+def test_silent_pages_stay_in_review(tmp_path, monkeypatch):
+    evidence, decision = _audit_book(
+        tmp_path, monkeypatch, {3: SFX, 6: "", 8: SFX, 10: "", 11: SFX, 16: SFX}
+    )
+
+    assert evidence["widened_sample"] == {
+        "sampled_pages": 4,
+        "confirmed_pages": 0,
+        "dialogue_pages": 0,
+    }
+    assert evidence["verdict"] == "review"
+    assert decision["verdict"] == "review"
+
+
+def test_watermarked_raw_cannot_lift_a_pack_to_the_threshold(tmp_path, monkeypatch):
+    """Four of five files at 80%: the fourth must not be the watermarked raw."""
+    raw = WATERMARK + "\n" + SFX
+    evidence, decision = _audit_book(
+        tmp_path,
+        monkeypatch,
+        {index: raw for index in (3, 6, 8, 10, 11, 13, 16)},
+    )
+    english = {"automatic_decision": {"verdict": "confirmed", "basis": "ocr"}}
+    noisy = {
+        "successful_samples": 3,
+        "foreign_letter_count": 0,
+        "automatic_decision": {"verdict": "review", "basis": "ocr_noise"},
+    }
+    pack = [english] * 3 + [{**evidence, "automatic_decision": decision}, noisy]
+
+    checked = language_audit.corroborate_release_language(pack)
+
+    assert checked[3]["automatic_decision"]["verdict"] == "review"
+    assert checked[4]["automatic_decision"]["verdict"] == "review"
+
+
+def test_english_dialogue_still_confirms_under_a_repeated_watermark(
+    tmp_path, monkeypatch
+):
+    evidence, decision = _audit_book(
+        tmp_path,
+        monkeypatch,
+        {
+            3: WATERMARK + "\n" + NOISY_DIALOGUE,
+            10: WATERMARK + "\n" + SFX,
+            16: WATERMARK + "\n" + SFX,
+            8: WATERMARK + "\n" + NOISY_DIALOGUE_2,
+        },
+    )
+
+    assert evidence["widened_sample"]["dialogue_pages"] == 2
+    assert decision["verdict"] == "confirmed"
