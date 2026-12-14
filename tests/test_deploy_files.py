@@ -82,3 +82,14 @@ def test_the_image_reaps_orphaned_processes():
     )
     assert 'exec tini -- "$@"' in entrypoint
     assert 'exec "$@"' not in entrypoint
+
+
+def test_helm_read_only_root_provides_scratch_space_for_backup_verification():
+    chart = ROOT / "contrib" / "helm" / "tankarr"
+    values = (chart / "values.yaml").read_text(encoding="utf-8")
+    deployment = (chart / "templates" / "deployment.yaml").read_text(encoding="utf-8")
+    assert "readOnlyRootFilesystem: true" in values
+    for path in ("/tmp", "/var/tmp"):
+        mount = re.search(rf"- name: ([\w-]+)\s+mountPath: {path}\n", deployment)
+        assert mount, path
+        assert re.search(rf"- name: {mount[1]}\s+emptyDir: ", deployment)

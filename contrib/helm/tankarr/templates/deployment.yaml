@@ -82,6 +82,8 @@ spec:
               mountPath: /library
             - name: tmp
               mountPath: /tmp
+            - name: backup-verification
+              mountPath: /var/tmp
             {{- range $name := list "import" "downloads" "usenet" }}
             {{- if (index $.Values.persistence $name).enabled }}
             - name: {{ $name }}
@@ -113,6 +115,8 @@ spec:
         {{- end }}
         {{- end }}
         - name: tmp
+          emptyDir: {}
+        - name: backup-verification
           emptyDir: {}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}
