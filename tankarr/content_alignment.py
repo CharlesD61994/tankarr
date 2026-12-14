@@ -19,6 +19,7 @@ library: the verdicts are recorded and read by the retirement rules.
 
 from __future__ import annotations
 
+import hashlib
 import zipfile
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -132,6 +133,48 @@ def page_signatures(path: Path) -> list[int]:
                     continue
 
     return page_signatures_from_images(images())
+
+
+def verified_page_digests(path: Path) -> list[bytes]:
+    """Identify every readable page exactly. Never skip a broken page or split spreads."""
+    from PIL import Image
+
+    from tankarr.native_reader import MAX_PAGE_BYTES, archive_page_names
+
+    with zipfile.ZipFile(path) as archive:
+        names = archive_page_names(archive)
+        if len(names) < MIN_PAGES or len(names) != len(set(names)):
+            raise ValueError("Missing or ambiguous archive pages")
+        pages = []
+        for name in names:
+            if archive.getinfo(name).file_size > MAX_PAGE_BYTES:
+                raise ValueError("Page exceeds the reader limit")
+            payload = archive.read(name)
+            with Image.open(BytesIO(payload)) as image:
+                image.load()
+            pages.append(hashlib.sha256(payload).digest())
+        return pages
+
+
+def complete_chapter_ranges(
+    chapters: list[tuple[str, Path]], book: Path
+) -> dict[str, tuple[int, int]] | None:
+    """Prove each full run occurs exactly once, in order, without reusing any page."""
+    pages = verified_page_digests(book)
+    ranges = {}
+    next_page = 0
+    for identifier, path in chapters:
+        source = verified_page_digests(path)
+        matches = [
+            i
+            for i, page in enumerate(pages)
+            if page == source[0] and pages[i : i + len(source)] == source
+        ]
+        if len(matches) != 1 or matches[0] < next_page:
+            return None
+        ranges[identifier] = (matches[0], len(source))
+        next_page = matches[0] + len(source)
+    return ranges
 
 
 def _distance(left: int, right: int) -> int:

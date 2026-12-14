@@ -240,10 +240,13 @@ default) treats those chapters as placeholders: each Wanted pass searches the
 indexers and archive.org for up to 3 such series, each at most once a day. It
 skips the same books as the missing-volume search (a download in progress, a
 queued volume, a book automatic assembly will build) and books you ignore.
-While it is on, the duplicate cleanup removes a book's chapter files only when
-the pages prove the book holds every one of them; an incomplete or unreadable
-book keeps all of them. A reader bookmark in a removed chapter moves to the
-same page in the book.
+With this option on, only duplicate cleanup retires loose chapters automatically.
+It checks each volume separately. Every chapter must occur exactly once as a
+continuous run of identical image files in reader order. A cover or extra pages
+between chapters are fine. Re-encoded scans, missing pages, ambiguous matches
+or unreadable files keep all source chapters for that volume. The bookmark
+moves to the same page only after the files pass verification. Turning off
+duplicate cleanup keeps both copies.
 
 Optional extras that no book contains, such as an omake, do not create shelf
 rows, missing-chapter counts or automatic download jobs. Pages bundled into

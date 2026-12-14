@@ -196,6 +196,15 @@ class LibraryUnavailable(RuntimeError):
     pass
 
 
+@dataclass(frozen=True)
+class _UpgradeProof:
+    book: Path
+    digest: str
+    chapter_hashes: dict[str, str]
+    book_id: str
+    ranges: dict[str, tuple[int, int]]
+
+
 class StaleVolumeDeletionError(RuntimeError):
     pass
 
@@ -4405,6 +4414,14 @@ class TankarrService:
 
         from tankarr.chapter_mapping import build_chapter_index
 
+        if self.settings.book_upgrade_enabled:
+            # Series-wide retirement must never bypass the per-volume proof.
+            return {
+                "manga_id": manga_id,
+                "deleted": 0,
+                "errors": [],
+                "reason": "book upgrades use verified duplicate cleanup",
+            }
         mode = self.settings.retire_redundant_chapters
         if mode == "off":
             return {
@@ -4886,6 +4903,7 @@ class TankarrService:
         expected_chapter_ids: list[str] | None = None,
         *,
         only: set[str] | None = None,
+        require_complete_book: bool = False,
         recycle: bool = False,
         volume: str | None = None,
     ) -> dict[str, Any]:
@@ -4895,6 +4913,7 @@ class TankarrService:
                     self._delete_duplicate_chapter_files_locked,
                     manga_id,
                     expected_chapter_ids,
+                    require_complete_book=require_complete_book,
                     only=only,
                     recycle=recycle,
                     volume=volume,
@@ -4988,12 +5007,51 @@ class TankarrService:
             str(source["id"]): (target - page, max(len(chapter_pages), page + 1))
         }
 
+    def _verify_upgrade(
+        self, manga: dict[str, Any], volume: str, chapters: list[dict[str, Any]]
+    ) -> _UpgradeProof | None:
+        """Read the actual archives under the mutation lock, ignoring cached alignments."""
+        from tankarr.content_alignment import complete_chapter_ranges
+
+        manga_id = str(manga["id"])
+        books = [
+            row
+            for row in self.database.list_chapters(
+                manga_id, manga["preferred_language"]
+            )
+            if row.get("downloaded")
+            and row.get("release_unit") == "volume"
+            and canonical_number(row.get("volume")) == canonical_number(volume)
+        ]
+        if len(books) != 1 or volume in self.suspect_covering_volumes(manga_id):
+            return None
+        root = self._library_root()
+        try:
+            book = self._recorded_library_path(str(books[0]["library_path"]), root)
+            ordered = sorted(chapters, key=lambda row: Decimal(str(row["chapter"])))
+            sources = [
+                (
+                    str(row["id"]),
+                    self._recorded_library_path(str(row["library_path"]), root),
+                )
+                for row in ordered
+            ]
+            digest = sha256(book)
+            hashes = {str(path): sha256(path) for _, path in sources}
+            ranges = complete_chapter_ranges(sources, book)
+        except (OSError, ValueError, InvalidOperation, zipfile.BadZipFile):
+            return None
+        if not ranges:
+            return None
+        return _UpgradeProof(book, digest, hashes, str(books[0]["id"]), ranges)
+
     def _delete_duplicate_chapter_files_locked(
         self,
         manga_id: str,
         expected_chapter_ids: list[str] | None = None,
         *,
         only: set[str] | None = None,
+        require_complete_book: bool = False,
         recycle: bool = False,
         volume: str | None = None,
         expected_file_sha256: dict[str, str] | None = None,
@@ -5026,6 +5084,18 @@ class TankarrService:
         if only is not None:
             chapters = [chapter for chapter in chapters if str(chapter["id"]) in only]
             current = sorted(str(chapter["id"]) for chapter in chapters)
+        proof = None
+        if require_complete_book and chapters:
+            if not volume or only is not None or expected_chapter_ids is None:
+                raise ValueError(
+                    "A book upgrade requires the full set of chapters for one volume"
+                )
+            proof = self._verify_upgrade(manga, volume, chapters)
+            if proof is None:
+                chapters = []
+            else:
+                expected_file_sha256 = proof.chapter_hashes
+                assembled_bookmark_target = (proof.book_id, proof.ranges)
         if not chapters:
             return {
                 "manga_id": manga_id,
@@ -5058,6 +5128,10 @@ class TankarrService:
                     raise UnsafeLibraryPath(
                         "Chapter bytes changed before retirement; source files were restored."
                     )
+            if proof is not None and not hmac.compare_digest(
+                sha256(proof.book), proof.digest
+            ):
+                raise UnsafeLibraryPath("Covering book changed during retirement")
             with (
                 self.database.write_snapshot()
                 if assembled_bookmark_target is not None

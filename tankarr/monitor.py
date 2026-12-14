@@ -1261,6 +1261,24 @@ class ReleaseMonitor:
                     safe = [item for item in safe if str(item["id"]) not in vetoed]
                 if getattr(self.settings, "book_upgrade_enabled", False):
                     safe = self._proven_whole_books(manga_id, safe)
+                    by_volume: dict[str, list[str]] = {}
+                    for item in safe:
+                        by_volume.setdefault(
+                            str(item["duplicate_of_volume"]), []
+                        ).append(str(item["id"]))
+                    removed = 0
+                    for volume, identifiers in by_volume.items():
+                        # Recheck the complete set inside the mutation lock.
+                        outcome = await self.service.delete_duplicate_chapter_files(
+                            manga_id,
+                            identifiers,
+                            volume=volume,
+                            require_complete_book=True,
+                        )
+                        removed += int(outcome.get("files_deleted") or 0)
+                    deleted += removed
+                    touched += int(removed > 0)
+                    continue
                 if not safe:
                     continue
                 outcome = await self.service.delete_duplicate_chapter_files(

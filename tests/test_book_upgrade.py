@@ -238,3 +238,125 @@ async def test_book_upgrade_end_to_end_keeps_chapters_until_the_book_is_proven(
     assert _readable(database, paths, ["11", "12"])
     bookmark = database.reader_bookmark("manga-1")
     assert (bookmark["chapter_id"], bookmark["page_index"]) == ("vol-2", 8 + 5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("complete", [False, True])
+async def test_verified_import_preserves_every_page_and_bookmark(
+    tmp_path, monkeypatch, complete
+):
+    from tankarr.importer import LibraryImporter
+
+    db, service, _, _, paths = _upgrade_series(tmp_path)
+    service.settings.ensure_directories()
+    service.settings.book_upgrade_enabled = True
+    monitor, _ = _monitor(tmp_path, db, service)
+    db.save_reader_bookmark("manga-1", "c1", page_index=6)
+    first = _seeds("1") if complete else _seeds("1")[:4] + [600, 601, 602, 603]
+    content = tmp_path / "pack"
+    _pages_cbz(content / "Example v01.cbz", first + _seeds("2"))
+    monkeypatch.setattr(
+        "tankarr.importer.audit_english_pages",
+        lambda pages, **kwargs: {
+            "verdict": "confirmed",
+            "sampled_pages": len(pages),
+            "foreign_letter_count": 0,
+        },
+    )
+    result = await LibraryImporter(
+        service.settings, db, service
+    ).import_torrent_download(
+        {
+            "manga_id": "manga-1",
+            "language": "en",
+            "source": "nyaa",
+            "title": "Example [English]",
+            "category": "Literature English-translated",
+            "source_url": "https://example.test/release",
+            "info_hash": "a" * 40,
+        },
+        content,
+        automatic_decision=True,
+    )
+    assert result["books"] == 1
+    (book,) = [
+        r
+        for r in db.list_chapters("manga-1", "en")
+        if r["release_unit"] == "volume" and r["downloaded"]
+    ]
+    assert Path(book["library_path"]).is_file()
+    assert _readable(db, paths, ["1", "2"])
+    outcome = await ReleaseMonitor.retire_duplicate_chapter_files(monitor)
+    bookmark = db.reader_bookmark("manga-1")
+    if complete:
+        assert outcome["deleted"] == 2
+        assert bookmark["chapter_id"] == book["id"]
+    else:
+        assert outcome["deleted"] == 0
+        assert _readable(db, paths, ["1", "2"])
+        assert bookmark["chapter_id"] == "c1"
+    assert bookmark["page_index"] == 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "problem", ["partial", "reordered", "corrupt", "reused", "ambiguous"]
+)
+async def test_incomplete_coverage_keeps_entire_volume(tmp_path, problem):
+    import zipfile
+
+    db, service, _, library, paths = _upgrade_series(tmp_path)
+    monitor, _ = _monitor(tmp_path, db, service)
+    first = _seeds("1")
+    if problem == "partial":
+        first = first[:4] + [600, 601, 602, 603]
+    elif problem == "reordered":
+        first.reverse()
+    elif problem == "reused":
+        _pages_cbz(paths["1"], [first[0]] + first)
+    elif problem == "ambiguous":
+        first += first
+    elif problem == "corrupt":
+        with zipfile.ZipFile(paths["1"], "a") as archive:
+            archive.writestr("009.png", b"unreadable")
+    _import_book(db, library, "1", first + _seeds("2"))
+    db.save_reader_bookmark("manga-1", "c1", page_index=6)
+    result = await ReleaseMonitor.retire_duplicate_chapter_files(monitor)
+    assert result["deleted"] == 0
+    assert _readable(db, paths, ["1", "2"])
+    bookmark = db.reader_bookmark("manga-1")
+    assert (bookmark["chapter_id"], bookmark["page_index"]) == ("c1", 6)
+
+
+@pytest.mark.asyncio
+async def test_book_changed_after_proof_restores_sources(tmp_path, monkeypatch):
+    db, service, _, library, paths = _upgrade_series(tmp_path)
+    monitor, _ = _monitor(tmp_path, db, service)
+    book = _import_book(db, library, "1", _seeds("1") + _seeds("2"))
+    db.save_reader_bookmark("manga-1", "c2", page_index=4)
+    stage = service._stage_library_files
+
+    def replace_book(*args, **kwargs):
+        quarantine = stage(*args, **kwargs)
+        book.write_bytes(b"replaced")
+        return quarantine
+
+    monkeypatch.setattr(service, "_stage_library_files", replace_book)
+    outcome = await ReleaseMonitor.retire_duplicate_chapter_files(monitor)
+    assert book.read_bytes() == b"replaced"
+    assert outcome["deleted"] == 0
+    assert _readable(db, paths, ["1", "2"])
+    bookmark = db.reader_bookmark("manga-1")
+    assert (bookmark["chapter_id"], bookmark["page_index"]) == ("c2", 4)
+
+
+@pytest.mark.asyncio
+async def test_series_cleanup_cannot_bypass_book_proof(tmp_path):
+    db, service, _, library, paths = _upgrade_series(tmp_path)
+    service.settings.book_upgrade_enabled = True
+    service.settings.retire_redundant_chapters = "on"
+    _import_book(db, library, "1", _seeds("1")[:4] + _seeds("2"))
+    outcome = await service.retire_redundant_chapter_files("manga-1")
+    assert outcome["deleted"] == 0
+    assert outcome["reason"] == "book upgrades use verified duplicate cleanup"
+    assert _readable(db, paths, ["1", "2"])
