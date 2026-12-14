@@ -176,6 +176,28 @@ def _english_dialogue_pages(texts: list[str]) -> int:
     )
 
 
+def _without_repeated_lines(texts: list[str]) -> list[str]:
+    """Drop lines that recur on several sampled pages.
+
+    Scanlation credits and watermarks are stamped on every page, often in
+    English on an untranslated raw ("Please support the author and buy the
+    volume if you can"). Dialogue does not repeat word for word across pages
+    taken far apart, so a line seen on two sampled pages is not dialogue.
+    """
+
+    def key(line: str) -> str:
+        return " ".join(re.findall(r"[^\W\d_]+", line.casefold()))
+
+    seen: dict[str, int] = {}
+    for text in texts:
+        for line_key in {key(line) for line in text.splitlines()} - {""}:
+            seen[line_key] = seen.get(line_key, 0) + 1
+    return [
+        "\n".join(line for line in text.splitlines() if seen.get(key(line), 0) < 2)
+        for text in texts
+    ]
+
+
 def automatic_english_decision(
     audit: dict[str, Any],
     *,
@@ -363,7 +385,9 @@ def _widen_inconclusive_sample(
     you want" while 70-90% of their OCR words were fragments, so no page
     confirmed alone. Two sampled pages, first or widened, that each hold four
     distinct English function words of three or more letters count as the
-    same evidence. Every sampled page must still be free of non-Latin letters.
+    same evidence. Every sampled page must still be free of non-Latin letters,
+    and a line repeated on several sampled pages, such as a scanlation
+    watermark, never counts towards those words.
     """
     if (
         evidence.get("verdict") != "review"
@@ -376,7 +400,8 @@ def _widen_inconclusive_sample(
         return
     confirmed = 0
     foreign_letters = 0
-    dialogue = _english_dialogue_pages(list(texts))
+    sampled = list(texts)
+    noisy = list(range(len(sampled)))
     with tempfile.TemporaryDirectory(prefix="tankarr-ocr-") as temporary:
         for number, index in enumerate(extra, start=1):
             prepared = Path(temporary) / f"widened-{number}.png"
@@ -387,13 +412,18 @@ def _widen_inconclusive_sample(
                 continue
             if text is None:
                 continue
+            sampled.append(text)
             count = classify_english_text([text])["foreign_letter_count"]
             if count:
                 foreign_letters += count
             elif _confirms_english_alone(text):
                 confirmed += 1
             else:
-                dialogue += _english_dialogue_pages([text])
+                noisy.append(len(sampled) - 1)
+    # Repeats are judged against every sampled page, so a watermark that also
+    # sits on a confirmed page is still recognised as one.
+    unique = _without_repeated_lines(sampled)
+    dialogue = _english_dialogue_pages([unique[index] for index in noisy])
     evidence["widened_sample"] = {
         "sampled_pages": len(extra),
         "confirmed_pages": confirmed,

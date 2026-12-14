@@ -153,7 +153,9 @@ action pages, Tankarr reads up to four more pages between them. At least two
 of these pages must independently confirm English dialogue for OCR to confirm
 the book. On noisy low-resolution scans, a sampled page also counts when it
 holds at least four distinct common English words of three or more letters,
-such as "you", "what" and "know". Non-Latin letters on any extra page require manual review, even if
+such as "you", "what" and "know". A line repeated on several sampled pages,
+such as a scanlation credit or watermark, does not count towards those words.
+Non-Latin letters on any extra page require manual review, even if
 the release is tagged English or the other books confirm English.
 
 | Evidence | Result |
