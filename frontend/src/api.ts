@@ -844,6 +844,31 @@ export const api = {
       method: "POST",
       body: JSON.stringify(changes),
     }),
+  syncAniListImportList: () =>
+    request<{
+      enabled: boolean;
+      fetched: number;
+      added: number;
+      already_in_library: number;
+      previously_processed: number;
+      skipped: { anilist_id: number; title: string; reason: string }[];
+      errors: { anilist_id: number; title: string; reason: string }[];
+    }>("/api/import-lists/anilist/sync", { method: "POST" }),
+  previewAniListImportList: () =>
+    request<{
+      enabled: boolean;
+      fetched: number;
+      already_in_library: number;
+      previously_processed: number;
+      would_add: { anilist_id: number; title: string; catalogue_id: string }[];
+      skipped: { anilist_id: number; title: string; reason: string }[];
+      errors: { anilist_id: number; title: string; reason: string }[];
+    }>("/api/import-lists/anilist/preview", { method: "POST" }),
+  retrySkippedAniListImports: () =>
+    request<{ queued: number }>("/api/import-lists/anilist/retry", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
   testInternetArchive: (changes: Record<string, string>) =>
     request<InternetArchiveProbe>("/api/settings/test/internet-archive", {
       method: "POST",
