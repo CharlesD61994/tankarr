@@ -240,6 +240,20 @@ instead. A book whose chapters are all on disk and exactly mapped is shown as
 **From chapters** and can be assembled into a single volume CBZ, see
 [Assemble books](operator-workflows.md#assemble-books).
 
+A book shown as **From chapters** is not missing, so Wanted does not search for
+it. **Replace chapters with books** (`TANKARR_BOOK_UPGRADE_ENABLED`, off by
+default) treats those chapters as placeholders: each Wanted pass searches the
+indexers and archive.org for up to 3 such series, each at most once a day. It
+skips the same books as the missing-volume search (a download in progress, a
+queued volume, a book automatic assembly will build) and books you ignore.
+With this option on, only duplicate cleanup retires loose chapters automatically.
+It checks each volume separately. Every chapter must occur exactly once as a
+continuous run of identical image files in reader order. A cover or extra pages
+between chapters are fine. Re-encoded scans, missing pages, ambiguous matches
+or unreadable files keep all source chapters for that volume. The bookmark
+moves to the same page only after the files pass verification. Turning off
+duplicate cleanup keeps both copies.
+
 Optional extras that no book contains, such as an omake, do not create shelf
 rows, missing-chapter counts or automatic download jobs. Pages bundled into
 a normal volume remain in that archive. An explicitly numbered season-opening episode

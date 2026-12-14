@@ -86,13 +86,18 @@ def _natural_key(value: str) -> tuple[object, ...]:
 def _cached_page_names(path: str, mtime_ns: int, size: int) -> tuple[str, ...]:
     del mtime_ns, size
     with zipfile.ZipFile(path) as archive:
-        pages = [
-            item.filename
-            for item in archive.infolist()
-            if not item.is_dir()
-            and not item.filename.startswith(("__MACOSX/", "."))
-            and Path(item.filename).suffix.casefold() in IMAGE_SUFFIXES
-        ]
+        return archive_page_names(archive)
+
+
+def archive_page_names(archive: zipfile.ZipFile) -> tuple[str, ...]:
+    """The actual CBZ pages in reader order, without consulting the path cache."""
+    pages = [
+        item.filename
+        for item in archive.infolist()
+        if not item.is_dir()
+        and not item.filename.startswith(("__MACOSX/", "."))
+        and Path(item.filename).suffix.casefold() in IMAGE_SUFFIXES
+    ]
     return tuple(sorted(pages, key=_natural_key))
 
 
