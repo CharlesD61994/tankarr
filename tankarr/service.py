@@ -55,6 +55,8 @@ from tankarr.chapter_mapping import (
 )
 from tankarr.comicinfo import build_comic_info
 from tankarr.config import Settings
+from tankarr.cover_journal import CoverJournal
+from tankarr.cover_journal import recover as recover_covers
 from tankarr.database import (
     ADOPTED_PROVIDER,
     Database,
@@ -5357,7 +5359,9 @@ class TankarrService:
 
         async with self._mutation_lock:
             self.assert_mutations_allowed()
-            return await asyncio.to_thread(
+            from tankarr.assemble import BookAssembler
+
+            return await BookAssembler._finish_thread(
                 self._publish_metadata_to_library_locked, manga_id
             )
 
@@ -5456,11 +5460,19 @@ class TankarrService:
                 comic_info = build_comic_info(
                     manga, enriched_chapter, int(snapshot["page_count"])
                 )
-                result = replace_comic_info(path, comic_info)
+
+                def commit(digest, cid=chapter["id"], dest=path):
+                    self.database.mark_chapter_downloaded(str(cid), dest, digest)
+
+                result = replace_comic_info(
+                    path,
+                    comic_info,
+                    journal=CoverJournal(self.database, chapter),
+                    commit=commit,
+                )
                 if result["changed"]:
-                    self.database.mark_chapter_downloaded(
-                        str(chapter["id"]), path, str(result["sha256"])
-                    )
+                    if not result.get("committed"):
+                        commit(result["sha256"])
                     updated += 1
                     updated_paths.append(str(path))
                 volume_artwork = self._metadata_artwork_path(volume_record)
@@ -8000,6 +8012,7 @@ class TankarrService:
                 self.last_deletion_recovery = result
                 return result
 
+            await asyncio.to_thread(recover_covers, self)
             rolled_back = 0
             purged = 0
             files_deleted = 0

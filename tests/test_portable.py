@@ -399,3 +399,93 @@ def test_legacy_without_xml(tmp_path):
     with zipfile.ZipFile(path) as z:
         assert z.read("1.jpg") == b"page"
         assert ET.fromstring(z.read("ComicInfo.xml")).findtext("Series") == "Legacy"
+
+
+def test_front_cover_type_and_metadata_refresh(book):
+    replace_comic_info(
+        book,
+        b'<ComicInfo><Pages><Page Image="0" Type="FrontCover" Bookmark="original"/></Pages></ComicInfo>',
+    )
+    edit(book, picture(), sha256(book), lambda _: None)
+    replace_comic_info(book, b"<ComicInfo><PageCount>99</PageCount></ComicInfo>")
+    with zipfile.ZipFile(book) as z:
+        assert owned(z).filename == z.namelist()[0]
+        root = ET.fromstring(z.read("ComicInfo.xml"))
+        assert root.findtext("PageCount") == "3"
+        assert [
+            p.get("Image") for p in root.findall("Pages/Page[@Type='FrontCover']")
+        ] == ["0"]
+    edit(book, None, sha256(book), lambda _: None)
+    with zipfile.ZipFile(book) as z:
+        assert ET.fromstring(z.read("ComicInfo.xml")).find("Pages/Page").attrib == dict(
+            Image="0", Type="FrontCover", Bookmark="original"
+        )
+
+
+@pytest.mark.parametrize("stage", ["before", "after", "external"])
+async def test_interrupted_transaction(complete_book, monkeypatch, stage):
+    from tankarr import cover_journal
+
+    db, service, assembler, _ = complete_book
+    covers = Covers(service, MetadataService(service.settings, db, None, {}, []))
+    result = await assembler.assemble(
+        "manga-1", "12", assembler.preview("manga-1", "12")["confirmation_snapshot"]
+    )
+    path = Path(result["path"])
+    poster = path.with_suffix(".jpg")
+    poster.write_bytes(b"previous")
+    original = sha256(path)
+    image = picture()
+    covers.catalogue.cache["fixture"] = (time.monotonic() + 60, image)
+    db.save_setting("covers.options", Options(embed=True).model_dump_json())
+
+    def interrupted(*args, **kwargs):
+        raise RuntimeError("power loss")
+
+    with monkeypatch.context() as patch:
+        # Simulate process death by suppressing both normal cleanup and exception recovery.
+        patch.setattr(cover_journal, "finish", interrupted)
+        if stage != "after":
+            patch.setattr(db, "mark_chapter_downloaded", interrupted)
+        with pytest.raises(RuntimeError, match="power loss"):
+            await covers.apply(
+                "manga-1", "12", "select", inspect_image(image, Options())["digest"]
+            )
+    assert sha256(path) != original and poster.read_bytes() != b"previous"
+    db.close()
+    if stage == "external":
+        path.write_bytes(b"external change")
+        with pytest.raises(ValueError, match="Unexpected file"):
+            cover_journal.recover(service)
+        assert path.read_bytes() == b"external change"
+        assert list(path.parent.glob(".*.book.rollback"))
+        return
+    await service.recover_file_quarantines()
+    cover_journal.recover(service)
+    assert (sha256(path) == original) == (stage == "before")
+    assert (poster.read_bytes() == b"previous") == (stage == "before")
+    assert db.get_chapter(result["chapter"]["id"])["library_sha256"] == sha256(path)
+    assert not list(path.parent.glob(".*.rollback"))
+
+
+async def test_concurrent_embed_and_refresh(complete_book):
+    import asyncio
+
+    db, service, assembler, _ = complete_book
+    meta = MetadataService(service.settings, db, None, {}, [])
+    covers = Covers(service, meta)
+    result = await assembler.assemble(
+        "manga-1", "12", assembler.preview("manga-1", "12")["confirmation_snapshot"]
+    )
+    image = picture()
+    await meta.upload_volume_artwork("manga-1", "12", image)
+    await asyncio.gather(
+        covers.apply("manga-1", "12", "embed"),
+        service.publish_metadata_to_library("manga-1"),
+        covers.apply("manga-1", "12", "embed"),
+    )
+    path = Path(result["path"])
+    with zipfile.ZipFile(path) as z:
+        assert z.read(owned(z)) == image and z.testzip() is None
+        assert ET.fromstring(z.read("ComicInfo.xml")).findtext("PageCount") == "7"
+    assert db.get_chapter(result["chapter"]["id"])["library_sha256"] == sha256(path)

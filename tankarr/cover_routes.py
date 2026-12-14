@@ -2,16 +2,14 @@
 
 import asyncio
 import json
-import os
-import uuid
 import zipfile
-from contextlib import contextmanager
 
 from fastapi import HTTPException, Response
 
 from tankarr.archive import count_archive_pages
 from tankarr.assemble import BookAssembler
 from tankarr.comicinfo import build_comic_info
+from tankarr.cover_journal import CoverJournal
 from tankarr.cover_search import (
     Catalogue,
     Edition,
@@ -21,28 +19,6 @@ from tankarr.cover_search import (
     isbn13,
 )
 from tankarr.portable import edit, owned, save_original
-
-
-@contextmanager
-def rollback_poster(path):
-    """Keep the old JPEG until the SQLite transaction has committed."""
-    backup = path.with_name(f".{uuid.uuid4().hex}.poster-rollback")
-    if path.is_symlink():
-        raise ValueError("Unsafe poster")
-    existed = path.exists()
-    if existed:
-        os.link(path, backup)
-    try:
-        yield
-    except BaseException:
-        if existed:
-            os.replace(backup, path)
-            backup.unlink(missing_ok=True)
-        else:
-            path.unlink(missing_ok=True)
-        raise
-    else:
-        backup.unlink(missing_ok=True)
 
 
 class Covers:
@@ -128,39 +104,26 @@ class Covers:
         poster = path.with_suffix(".jpg")
 
         def commit(digest):
-            from contextlib import nullcontext
+            if artwork:
+                self.meta._save_volume_artwork(mid, vol, artwork, base=volume_metadata)
+                self.service._replace_artwork_sidecar(
+                    self.meta._stored_artwork_file(artwork), poster
+                )
+            if not embed:
+                return
+            self.db.mark_chapter_downloaded(chapter["id"], path, digest)
+            self.db.set_release_pages(chapter["id"], count_archive_pages(path))
+            position = self.db.reader_bookmark(mid)
+            if delta and position and position["chapter_id"] == chapter["id"]:
+                self.db.save_reader_bookmark(
+                    mid,
+                    chapter["id"],
+                    page_index=max(0, position["page_index"] + delta),
+                )
 
-            with (
-                rollback_poster(poster) if artwork else nullcontext(),
-                self.db.write_snapshot(),
-            ):
-                current = self.db.get_chapter(chapter["id"])
-                if (
-                    current["library_sha256"] != chapter["library_sha256"]
-                    or current["library_path"] != chapter["library_path"]
-                ):
-                    raise ValueError("Book changed")
-                if artwork:
-                    self.meta._save_volume_artwork(
-                        mid, vol, artwork, base=volume_metadata
-                    )
-                    self.service._replace_artwork_sidecar(
-                        self.meta._stored_artwork_file(artwork), poster
-                    )
-                if not embed:
-                    return
-                self.db.mark_chapter_downloaded(chapter["id"], path, digest)
-                self.db.set_release_pages(chapter["id"], count_archive_pages(path))
-                position = self.db.reader_bookmark(mid)
-                if delta and position and position["chapter_id"] == chapter["id"]:
-                    self.db.save_reader_bookmark(
-                        mid,
-                        chapter["id"],
-                        page_index=max(0, position["page_index"] + delta),
-                    )
-
+        journal = CoverJournal(self.db, chapter, artwork["sha256"] if artwork else None)
         if not embed:
-            commit(None)
+            journal.publish(path, None, chapter["library_sha256"], commit)
             return None
         edit(
             path,
@@ -177,6 +140,7 @@ class Covers:
                 count,
             ),
             edition_verified=automatic,
+            journal=journal,
         )
         return path
 

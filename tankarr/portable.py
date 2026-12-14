@@ -1,10 +1,12 @@
 """Reversible CBZ cover edits. A name alone never grants ownership."""
 
 import hashlib
+import json
 import os
 import shutil
 import uuid
 import zipfile
+from copy import copy
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -30,7 +32,16 @@ def owned(archive):
         len(marked) != 1
         or item.file_size > 20 * 1024**2
         or item.filename not in ("000000.jpg", "000000.png", "000000.webp")
-        or item.comment
+        or item
+        is not next(
+            (
+                i
+                for i in archive.infolist()
+                if Path(i.filename).suffix.lower() in IMAGE_SUFFIXES
+            ),
+            None,
+        )
+        or item.comment.split(b"|", 1)[0]
         != MARK + hashlib.sha256(archive.read(item)).hexdigest().encode()
     ):
         raise ValueError("Invalid cover signature")
@@ -40,15 +51,22 @@ def owned(archive):
 def parse(data):
     if len(data) > MAX_COMIC_INFO_BYTES or b"<!DOCTYPE" in data.replace(b"\0", b""):
         raise ValueError("Unsafe ComicInfo")
-    root = ET.fromstring(data)
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise ValueError("Invalid ComicInfo") from exc
+    if len(root.findall("Pages")) > 1 or len(root.findall("PageCount")) > 1:
+        raise ValueError("Duplicate ComicInfo sections")
     if root.tag != "ComicInfo":
         raise ValueError("Unexpected ComicInfo")
     return root
 
 
-def refresh_xml(old, new):
+def refresh_xml(old, new, count):
     root = parse(old)
     for node in parse(new):
+        if node.tag in ("GTIN", "Publisher") and root.findtext("GTIN"):
+            continue
         if node.tag == "Pages":
             continue
         existing = root.find(node.tag)
@@ -56,22 +74,33 @@ def refresh_xml(old, new):
             root.append(node)
         else:
             existing.text = node.text
+    root.find("PageCount").text = str(count)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
-def adjust(data, count, had, add):
+def adjust(data, count, had, add, displaced):
     root = parse(data)
     pages = root.find("Pages")
     if pages is None:
         pages = ET.SubElement(root, "Pages")
+    seen = set()
     for page in list(pages.findall("Page")):
         index = int(page.attrib["Image"])
-        if not 0 <= index < count + had:
+        if index in seen or not 0 <= index < count + had:
             raise ValueError("Invalid page index")
+        seen.add(index)
         if had and index == 0:
+            if page.get("Type") != "FrontCover":
+                raise ValueError("Missing cover page metadata")
             pages.remove(page)
         else:
+            original = str(index - had)
             page.set("Image", str(index + add - had))
+            if add and "FrontCover" in page.get("Type", "").split(","):
+                displaced[original] = page.attrib["Type"]
+                page.set("Type", "Other")
+            if not add and original in displaced:
+                page.set("Type", displaced[original])
     if add:
         pages.insert(0, ET.Element("Page", Image="0", Type="FrontCover"))
     if not len(pages):
@@ -83,8 +112,17 @@ def adjust(data, count, had, add):
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
-def edit(path, content, expected, commit, fallback=None, *, edition_verified=False):
-    if not expected or sha256(path) != expected:
+def edit(
+    path,
+    content,
+    expected,
+    commit,
+    fallback=None,
+    *,
+    edition_verified=False,
+    journal=None,
+):
+    if path.is_symlink() or not expected or sha256(path) != expected:
         raise ValueError("Archive differs from ledger")
     temp = path.with_name(f".{uuid.uuid4().hex}.partial")
     backup = temp.with_suffix(".rollback")
@@ -124,7 +162,16 @@ def edit(path, content, expected, commit, fallback=None, *, edition_verified=Fal
                 data = fallback(len(images))
             else:
                 raise ValueError("Missing metadata")
-            xml = adjust(data, len(images), previous is not None, content is not None)
+            displaced = {}
+            if previous and b"|" in previous.comment:
+                displaced = json.loads(previous.comment.split(b"|", 1)[1])
+                if not isinstance(displaced, dict) or not all(
+                    isinstance(v, str) for v in displaced.values()
+                ):
+                    raise ValueError("Invalid original page types")
+            xml = adjust(
+                data, len(images), previous is not None, content is not None, displaced
+            )
             with zipfile.ZipFile(temp, "x") as dst:
                 dst.comment = src.comment
                 if content is not None:
@@ -144,11 +191,15 @@ def edit(path, content, expected, commit, fallback=None, *, edition_verified=Fal
                             "First original page already contains this cover"
                         )
                     cover.comment = MARK + info["digest"].encode()
+                    if displaced:
+                        cover.comment += b"|" + json.dumps(displaced).encode()
+                        if len(cover.comment) > 65535:
+                            raise ValueError("Too many page types")
                     dst.writestr(cover, content)
                 for i in items:
                     with (
                         src.open(i) as reader,
-                        dst.open(i, "w", force_zip64=True) as writer,
+                        dst.open(copy(i), "w", force_zip64=True) as writer,
                     ):
                         shutil.copyfileobj(reader, writer, 1024**2)
                 dst.writestr(XML, xml)
@@ -160,6 +211,9 @@ def edit(path, content, expected, commit, fallback=None, *, edition_verified=Fal
         shutil.copymode(path, temp)
         with temp.open("rb") as handle:
             os.fsync(handle.fileno())
+        if journal:
+            journal.publish(path, temp, digest, commit)
+            return digest
         os.link(path, backup)
         try:
             if sha256(path) != expected:
