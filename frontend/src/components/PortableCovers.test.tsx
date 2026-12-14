@@ -27,3 +27,24 @@ it("displays original dimensions and links to the full preview before selection"
   fireEvent.click(screen.getByText("Select"));
   await screen.findByText("embedded");
 });
+
+it("shows independent evidence and never offers a metadata-only result as an image", async () => {
+  vi.mocked(request)
+    .mockResolvedValueOnce({
+      status: "embedded", isbn: "",
+      discovery: { isbn: "9780306406157", publisher: "Example Press", sources: ["Google Books", "Open Library"] },
+      embedded: { digest: "fixture", provider: "Google Books", verified: true, width: 800, height: 1200 },
+    })
+    .mockResolvedValueOnce({
+      errors: [],
+      rows: [{ title: "Example Vol. 1", provider: "Open Library", digest: "", isbn: "9780306406157", volume: "1" }],
+    });
+  render(<BookCovers id="example" volume="1" />);
+  await screen.findByText(/Discovered ISBN 9780306406157.*Google Books.*Open Library/);
+  expect(screen.getByText(/Embedded in CBZ.*800 × 1200/)).toBeTruthy();
+  fireEvent.click(screen.getByText("Search and choose cover"));
+  await screen.findByText(/Metadata only/);
+  expect(screen.queryByText("Select")).toBeNull();
+  fireEvent.click(screen.getByText("Copy ISBN to reference"));
+  expect(screen.getByDisplayValue("9780306406157")).toBeTruthy();
+});

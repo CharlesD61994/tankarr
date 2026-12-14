@@ -1,4 +1,4 @@
-import {SeriesCovers} from "../components/PortableCovers";
+import { SeriesCovers, embedOriginal } from "../components/PortableCovers";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api";
@@ -210,7 +210,7 @@ export default function SeriesPage({ id }: { id: string }) {
   const [showAudit, setShowAudit] = useState(false);
   const [showMetadataSources, setShowMetadataSources] = useState(false);
   const [showArtworkChooser, setShowArtworkChooser] = useState(false);
-  const [volumeCover, setVolumeCover] = useState<SeriesBookGroup | null>(null);
+  const [volumeCover, setVolumeCover] = useState<Pick<SeriesBookGroup, "volume"> | null>(null);
   const [volumeCoverSaving, setVolumeCoverSaving] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -598,7 +598,6 @@ export default function SeriesPage({ id }: { id: string }) {
                 <span className="muted series-year" title={years.title ?? undefined}> ({years.label})</span>
               ) : null}
             </h1>
-            <SeriesCovers key={manga.id} id={manga.id}/>
             <div className="chip-row">
               <StatusPill kind={publication.kind} title={publication.title}>
                 {publication.label}
@@ -787,6 +786,8 @@ export default function SeriesPage({ id }: { id: string }) {
           </div>
         </div>
       </div>
+
+      <SeriesCovers key={`covers:${manga.id}`} id={manga.id} choose={(volume) => setVolumeCover({ volume })} refresh={() => void load(true)} />
 
       <div className="toolbar">
         <div className="toolbar-group">
@@ -994,7 +995,7 @@ export default function SeriesPage({ id }: { id: string }) {
         onClose={() => setShowAudit(false)}
         onChanged={async () => { await Promise.allSettled([load(true), loadJobs(), refreshJobs()]); }}
       /> : null}
-      {showChapterRecovery ? <ChapterRecoveryDialog key={manga.id} mangaId={manga.id}
+      {showChapterRecovery ? <ChapterRecoveryDialog key={`recovery:${manga.id}`} mangaId={manga.id}
         onClose={() => setShowChapterRecovery(false)}
         onQueued={async () => { await Promise.all([load(true), loadJobs(), refreshJobs()]); }} /> : null}
       {showChapterMap ? (
@@ -1027,18 +1028,29 @@ export default function SeriesPage({ id }: { id: string }) {
       ) : null}
       {volumeCover ? (
         <VolumeCoverDialog
-          seriesId={manga.id} refresh={()=>void load(true)}
+          seriesId={manga.id}
+          refresh={() => void load(true)}
           volume={volumeCover.volume}
           coverUrl={volumeArtwork(manga, volumeCover.volume)?.artwork_url ?? null}
           manual={volumeCoverIsManual(manga, volumeCover.volume)}
           saving={volumeCoverSaving}
           onClose={() => setVolumeCover(null)}
           onReject={(message) => notify("error", message)}
-          onUpload={(file) => {
+          onUpload={(file, embed) => {
             const book = volumeCover;
             setVolumeCoverSaving(true);
             void api.uploadVolumeArtwork(manga.id, book.volume, file)
-              .then((result) => {
+              .then(async (result) => {
+                if (embed) {
+                  try {
+                    await embedOriginal(manga.id, book.volume);
+                    notify("success", "Original image embedded in the CBZ.");
+                  } catch (error) {
+                    notify("error", "Poster saved separately. CBZ embedding failed. " + String(error));
+                  }
+                  setVolumeCover(null);
+                  return load(true);
+                }
                 const komgaErrors = result.komga?.errors?.length ?? 0;
                 notify(
                   komgaErrors ? "info" : "success",

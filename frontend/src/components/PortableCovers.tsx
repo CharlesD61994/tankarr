@@ -26,24 +26,35 @@ type Config = {
   embed: boolean;
   batch: boolean;
   retry: boolean;
+  retry_hours: number;
+  retry_limit: number;
   publisher: string;
   providers: string[];
   minimum: number[];
   recommended: number[];
   preferred: number[];
 };
+type CoverState = {
+  status: string;
+  isbn: string;
+  discovery?: { isbn?: string; sources?: string[]; publisher?: string };
+  embedded?: Partial<Candidate>;
+};
 type Panel = {
+  volumes: Record<string, { verified: boolean; last?: string; retry: boolean }>;
   options: Config;
   edition: { english_title: string; publisher: string; kind: string };
   history: { total: number; results: Record<string, string> }[];
   running: boolean;
 };
-function call<T>(id: string, action: string, body: object = {}) {
+async function call<T>(id: string, action: string, body: object = {}) {
   return request<T>(`/api/manga/${encodeURIComponent(id)}/covers`, {
     method: "POST",
     body: JSON.stringify({ action, ...body }),
   });
 }
+
+export const embedOriginal = (id: string, volume: string) => call(id, "embed", { volume });
 
 export function BookCovers({
   id,
@@ -58,13 +69,20 @@ export function BookCovers({
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [isbn, setIsbn] = useState("");
+  const [state, setState] = useState<CoverState>();
+  const proof = state?.discovery;
+  const image = state?.embedded;
   useEffect(() => {
-    void call<{ status: string; isbn: string }>(id, "state", { volume })
+    let active = true;
+    void call<CoverState>(id, "state", { volume })
       .then((r) => {
+        if (!active) return;
+        setState(r);
         setStatus(r.status);
         setIsbn(r.isbn);
       })
-      .catch(() => setStatus("No unique managed CBZ"));
+      .catch(() => active && setStatus("No unique managed CBZ"));
+    return () => { active = false; };
   }, [id, volume]);
   async function run(action: string, digest?: string) {
     setBusy(true);
@@ -86,7 +104,9 @@ export function BookCovers({
         );
       } else {
         setStatus(result.status);
+        if (action === "isbn") setRows([]);
         refresh?.();
+        void call<CoverState>(id, "state", { volume }).then(setState).catch(() => setState(undefined));
       }
     } catch (e) {
       setStatus(String(e));
@@ -97,8 +117,15 @@ export function BookCovers({
   return (
     <fieldset disabled={busy} className="portable-covers">
       <legend>English volume cover</legend>
+      {image?.digest && (
+        <p>Embedded in CBZ · {image.provider} · {image.width} × {image.height}
+          {image.isbn && ` · ISBN ${image.isbn}`} · {image.verified ? "Edition verified" : "Manual choice"}
+        </p>
+      )}
+      {proof?.isbn && <p>Discovered ISBN {proof.isbn} · {proof.publisher} · {proof.sources?.join(" + ")}</p>}
+      <p className="muted small">Leave the reference blank for automatic discovery. A cover does not certify the translation.</p>
       <label>
-        Verified edition ISBN-13
+        Optional ISBN-13 override
         <input
           value={isbn}
           placeholder="Use catalogue ISBN"
@@ -134,9 +161,9 @@ export function BookCovers({
         const src = serverUrl("/api/covers/preview/" + r.digest);
         return (
           <div className="artwork-upload-row" key={i}>
-            <a href={src} target="_blank" rel="noreferrer">
-              <img width="90" src={src} alt="Full resolution preview" />
-            </a>
+            {r.digest && <a href={src} target="_blank" rel="noreferrer">
+              <img loading="lazy" width="90" src={src} alt="Full resolution preview" />
+            </a>}
             <div>
               <strong>{r.title}</strong>
               <br />
@@ -153,16 +180,21 @@ export function BookCovers({
                 .filter(Boolean)
                 .join(" · ")}
               <br />
-              {r.width} × {r.height} · {r.format} · {r.size.toLocaleString()} B
-              · {r.quality} {r.defects.join(", ")}
+              {r.digest ? <>{r.width} × {r.height} · {r.format} · {r.size.toLocaleString()} B
+                · {r.quality} {r.defects.join(", ")}</> : "Metadata only"}
+              {!r.verified && r.isbn && (
+                <button className="btn" type="button" onClick={() => setIsbn(r.isbn)}>
+                  Copy ISBN to reference
+                </button>
+              )}
             </div>
-            <button
+            {r.digest && <button
               className="btn"
               type="button"
               onClick={() => void run("select", r.digest)}
             >
               Select
-            </button>
+            </button>}
           </div>
         );
       })}
@@ -170,7 +202,12 @@ export function BookCovers({
   );
 }
 
-export function SeriesCovers({ id }: { id: string }) {
+export function SeriesCovers({ id, choose, refresh }: {
+  id: string;
+  choose: (volume: string) => void;
+  refresh: () => void;
+}) {
+  const [dirty, setDirty] = useState(false);
   const [panel, setPanel] = useState<Panel>();
   const [message, setMessage] = useState("");
   async function run(action: string) {
@@ -182,7 +219,9 @@ export function SeriesCovers({ id }: { id: string }) {
           ? { options: panel?.options, edition: panel?.edition }
           : {},
       );
+      if (panel?.running && !result.running) refresh();
       setPanel(result);
+      if (action === "save") setDirty(false);
       setMessage(action === "save" ? "Saved" : "");
     } catch (e) {
       setMessage(String(e));
@@ -191,10 +230,11 @@ export function SeriesCovers({ id }: { id: string }) {
   const running = panel?.running;
   useEffect(() => {
     if (!running) return;
-    const timer = setInterval(() => void run("status"), 3000);
-    return () => clearInterval(timer);
-  }, [running, id]);
+    const timer = setTimeout(() => void run("status"), 3000);
+    return () => clearTimeout(timer);
+  }, [panel, id, running]);
   const o = panel?.options;
+  const missing = Object.entries(panel?.volumes ?? {}).filter(([, info]) => !info.verified);
   function change(values: Partial<Config>) {
     if (panel) setPanel({ ...panel, options: { ...panel.options, ...values } });
   }
@@ -202,14 +242,26 @@ export function SeriesCovers({ id }: { id: string }) {
     <details
       className="portable-covers"
       onToggle={(event) => {
-        if (event.target === event.currentTarget && event.currentTarget.open)
+        if (event.target === event.currentTarget && event.currentTarget.open && !dirty)
           void run("status");
       }}
     >
       <summary>Official volume covers · English</summary>
       {panel && o && (
         <>
-          <strong>Reference edition for this series</strong>
+          <details>
+            <summary>Without a verified embedded cover ({missing.length})</summary>
+            <div className="chip-row">
+              {missing.map(([vol, info]) => (
+                <button type="button" className="btn btn-small" key={vol} onClick={() => choose(vol)}>
+                  Vol. {vol} · {info.last ?? "Not checked"}{info.retry ? " · Retry scheduled" : ""}
+                </button>
+              ))}
+            </div>
+          </details>
+          <fieldset disabled={running} onChange={() => setDirty(true)}>
+          <legend>Reference edition for this series</legend>
+          <p className="muted small">Keep both providers enabled for ISBN discovery. A known English publisher can be detected automatically.</p>
           <div className="chip-row">
             {(["english_title", "publisher"] as const).map((key) => (
               <label key={key}>
@@ -235,7 +287,7 @@ export function SeriesCovers({ id }: { id: string }) {
                 })
               }
             >
-              {["standard", "omnibus", "collector", "special"].map((k) => (
+              {["standard", "omnibus", "collector", "special", "deluxe"].map((k) => (
                 <option key={k}>{k}</option>
               ))}
             </select>
@@ -256,12 +308,22 @@ export function SeriesCovers({ id }: { id: string }) {
                     "Apply during assembly",
                     "Embed covers directly in CBZ",
                     "Enable batch processing",
-                    "Retry missing covers once per batch",
+                    "Retry missing covers after assembly or batch processing",
                   ][i]
                 }
               </label>
             ),
           )}
+          {o.retry && <>
+            <label>Hours between retries
+              <input type="number" min="1" max="720" value={o.retry_hours}
+                onChange={e => change({ retry_hours: Number(e.target.value) })} />
+            </label>
+            <label>Maximum retries
+              <input type="number" min="1" max="20" value={o.retry_limit}
+                onChange={e => change({ retry_limit: Number(e.target.value) })} />
+            </label>
+          </>}
           <label>
             Preferred publisher
             <input
@@ -322,19 +384,21 @@ export function SeriesCovers({ id }: { id: string }) {
             </button>
             <button
               className="btn"
-              disabled={running || !o.batch}
+              disabled={dirty || running || !o.batch}
               onClick={() => void run("batch")}
             >
               Find all official volume covers
             </button>
             <button
               className="btn"
-              disabled={running || !o.batch}
+              disabled={dirty || running || !o.batch}
               onClick={() => void run("retry")}
             >
               Retry failed volumes
             </button>
           </div>
+          {dirty && <p>Save changes before starting a batch.</p>}
+          </fieldset>
           {running && <p>Processing…</p>}
           {panel.history.map((h, i) => (
             <details key={i} open={i === 0}>

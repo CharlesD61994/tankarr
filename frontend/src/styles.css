@@ -5160,3 +5160,14 @@ select.input option {
 .portable-covers input[type="number"] { width: 7em; }
 .portable-covers input[type="checkbox"] { width: auto; }
 .portable-covers .artwork-upload-row { margin-top: 12px; }
+.portable-covers fieldset { min-width: 0; padding: 0; border: 0; margin: 14px 0; }
+.portable-covers :is(label, input, select, button, .artwork-upload-row > div) { min-width: 0; max-width: 100%; }
+.portable-covers details { margin-block: 10px; }
+.portable-covers .btn { white-space: normal; }
+@media (max-width: 620px) {
+  .portable-covers label { flex-wrap: wrap; }
+  .portable-covers :is(input, select) { font-size: 16px; }
+  .portable-covers :is(button, select, summary) { min-height: 44px; }
+  .portable-covers .artwork-upload-row { display: grid; grid-template-columns: 90px minmax(0, 1fr); }
+  .portable-covers .artwork-upload-row > .btn { grid-column: 1 / -1; }
+}
