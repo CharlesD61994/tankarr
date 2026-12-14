@@ -102,15 +102,15 @@ def make_list(tmp_path: Path, services: FakeServices, **changes):
     database.initialize()
     added: list[str] = []
 
-    async def add_work(catalogue_id: str) -> str:
+    async def add_work(catalogue_id: str, language: str, monitor_mode: str) -> str:
         added.append(catalogue_id)
         if catalogue_id == "900":
             raise ImportListSkip("finished work")
         series_id = f"series-{catalogue_id}"
         database.upsert_manga(
             {**manga(series_id), "provider": "catalogue", "source_id": catalogue_id},
-            "en",
-            "future",
+            language,
+            monitor_mode,
         )
         return series_id
 
@@ -541,3 +541,38 @@ def test_the_sync_endpoint_adds_through_add_new_and_lists_items(tmp_path, monkey
         by_id = {item["external_id"]: item for item in listing["items"]}
         assert by_id["3"]["status"] == RETRY
         assert by_id["105778"]["account"] == "reader-one"
+
+
+@pytest.mark.asyncio
+async def test_mid_sync_account_switch_keeps_pages_and_writes_on_original_account(
+    tmp_path,
+):
+    services = FakeServices([], {1: [series(10)], 2: 404})
+    importer, db, added = make_list(tmp_path, services)
+    users = []
+
+    def respond(request):
+        if request.url.host != "anilist.test":
+            return services(request)
+        variables = json.loads(request.content)["variables"]
+        users.append(variables["u"])
+        if variables["chunk"] == 1:
+            importer.settings.import_list_anilist_username = "reader-two"
+            importer.settings.import_list_monitor_mode = "all"
+            importer.settings.default_language = "it"
+            return httpx.Response(200, json=list_payload((1, "First"), has_next=True))
+        return httpx.Response(200, json=list_payload((2, "Second")))
+
+    importer.transport = httpx.MockTransport(respond)
+    await importer.sync()
+    assert users == ["reader-one", "reader-one"]
+    assert db.get_manga("series-10")["preferred_language"] == "en"
+    assert db.get_manga("series-10")["monitor_mode"] == "future"
+    assert added == ["10"]
+    assert importer.items() == []
+    assert importer.status()["last_result"] is None
+    importer.settings.import_list_anilist_username = "Reader-One"
+    assert {row["external_id"]: row["status"] for row in importer.items()} == {
+        "1": ADDED,
+        "2": SKIPPED,
+    }

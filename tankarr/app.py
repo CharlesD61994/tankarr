@@ -2703,7 +2703,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return manga
 
-    async def import_list_add_work(catalogue_id: str) -> str:
+    async def import_list_add_work(
+        catalogue_id: str, language: str, monitor_mode: str
+    ) -> str:
         """Add one import-list work; a lasting refusal becomes a skip."""
 
         try:
@@ -2713,9 +2715,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise ImportListSkip(str(exc.detail)) from exc
             raise RuntimeError(str(exc.detail)) from exc
         try:
-            manga = await add_catalogue_work(
-                record, settings.default_language, settings.import_list_monitor_mode
-            )
+            manga = await add_catalogue_work(record, language, monitor_mode)
         except FutureMonitoringUnavailable as exc:
             raise ImportListSkip(
                 f"Not added: {exc}. Add it by hand with another monitor mode."

@@ -592,6 +592,9 @@ decides identity, titles and covers.
 
 ## Import lists
 
+Each sync or preview keeps the account, list filters, language and monitoring
+mode it started with. Changes made while it runs take effect on the next run.
+
 An import list adds the works of an external reading list to the library. It
 is off by default. Tankarr supports one provider, AniList.
 

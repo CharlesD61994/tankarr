@@ -140,7 +140,7 @@ class AniListImportList:
         settings: Settings,
         database: Database,
         *,
-        add_work: Callable[[str], Awaitable[str]],
+        add_work: Callable[[str, str, str], Awaitable[str]],
         transport: httpx.AsyncBaseTransport | None = None,
         lookup_interval_seconds: float = 0.5,
     ):
@@ -151,6 +151,7 @@ class AniListImportList:
         self.transport = transport
         self.lookup_interval_seconds = lookup_interval_seconds
         self._lock = asyncio.Lock()
+        self.last_run_account: str | None = None
         self.last_run_at: str | None = None
         self.last_error: str | None = None
         self.last_result: dict[str, Any] | None = None
@@ -174,6 +175,7 @@ class AniListImportList:
         return self._lock.locked()
 
     def status(self) -> dict[str, Any]:
+        current = self.last_run_account == self.account
         return {
             "enabled": self.enabled,
             "running": self.running,
@@ -181,9 +183,9 @@ class AniListImportList:
             "statuses": self.settings.import_list_anilist_statuses,
             "monitor_mode": self.settings.import_list_monitor_mode,
             "interval_hours": self.settings.import_list_interval_hours,
-            "last_run_at": self.last_run_at,
-            "last_error": self.last_error,
-            "last_result": self.last_result,
+            "last_run_at": self.last_run_at if current else None,
+            "last_error": self.last_error if current else None,
+            "last_result": self.last_result if current else None,
         }
 
     def items(self) -> list[dict[str, Any]]:
@@ -210,20 +212,23 @@ class AniListImportList:
             transport=self.transport,
         )
 
-    async def fetch_list(self, client: httpx.AsyncClient) -> list[dict[str, Any]]:
+    async def fetch_list(
+        self, client: httpx.AsyncClient, settings: Settings
+    ) -> list[dict[str, Any]]:
+        username = settings.import_list_anilist_username.strip()
         statuses = normalize_anilist_statuses(
-            self.settings.import_list_anilist_statuses
+            settings.import_list_anilist_statuses
         ).split(",")
         entries: list[dict[str, Any]] = []
         seen: set[int] = set()
         for chunk in range(1, MAX_CHUNKS + 1):
             try:
                 response = await client.post(
-                    self.settings.anilist_api_url,
+                    settings.anilist_api_url,
                     json={
                         "query": LIST_QUERY,
                         "variables": {
-                            "u": self.username,
+                            "u": username,
                             "s": statuses,
                             "chunk": chunk,
                         },
@@ -240,14 +245,14 @@ class AniListImportList:
             message = _graphql_error(payload)
             if message and "private" in message.casefold():
                 raise ImportListError(
-                    f"The AniList list of {self.username!r} is private; "
+                    f"The AniList list of {username!r} is private; "
                     "make it public to import it"
                 )
             if response.status_code in {403, 404} or (
                 message and "not found" in message.casefold()
             ):
                 raise ImportListError(
-                    f"AniList user {self.username!r} not found or the list is "
+                    f"AniList user {username!r} not found or the list is "
                     f"private ({message or response.status_code}); the list "
                     "must be public"
                 )
@@ -265,10 +270,12 @@ class AniListImportList:
                 break
         return entries
 
-    async def resolve(self, client: httpx.AsyncClient, anilist_id: int) -> str:
+    async def resolve(
+        self, client: httpx.AsyncClient, anilist_id: int, settings: Settings
+    ) -> str:
         """AniList id → MangaBaka id; ImportListSkip or a transient error."""
 
-        base = self.settings.mangabaka_api_url.rstrip("/")
+        base = settings.mangabaka_api_url.rstrip("/")
         response = await client.get(f"{base}/source/anilist/{int(anilist_id)}")
         if response.status_code == 404:
             raise ImportListSkip("MangaBaka does not know this AniList id")
@@ -297,6 +304,8 @@ class AniListImportList:
         if self._lock.locked():
             raise ImportListBusy("The AniList import list is already syncing")
         async with self._lock:
+            self.last_run_account = self.account
+            self.last_error = self.last_result = None
             self.last_run_at = datetime.now(UTC).isoformat(timespec="seconds")
             try:
                 await self._sync(summary, dry_run=False)
@@ -331,18 +340,24 @@ class AniListImportList:
             await self._sync(summary, dry_run=True)
         return summary
 
-    def _record(self, dry_run: bool, external_id: str, **fields: Any) -> None:
-        if not dry_run:
-            self.database.record_import_list_item(
-                PROVIDER, self.account, external_id, **fields
-            )
-
     async def _sync(self, summary: dict[str, Any], *, dry_run: bool) -> None:
+        # Settings can change while a request is in flight. Pin the account
+        # and import policy before the first await, including for previews.
+        settings = self.settings.model_copy()
+        account = settings.import_list_anilist_username.strip().casefold()
+
+        def record(external_id: str, **fields: Any) -> None:
+            if not dry_run:
+                self.database.record_import_list_item(
+                    PROVIDER, account, external_id, **fields
+                )
+
         async with self._client() as client:
-            entries = await self.fetch_list(client)
+            entries = await self.fetch_list(client, settings)
             summary["fetched"] = len(entries)
             handled = {
-                str(item["external_id"]): str(item["status"]) for item in self.items()
+                str(item["external_id"]): str(item["status"])
+                for item in self.database.import_list_items(PROVIDER, account)
             }
             owners = dict(self.database.catalogue_identity_owners())
             looked_up = False
@@ -357,13 +372,14 @@ class AniListImportList:
                 looked_up = True
                 catalogue_id: str | None = None
                 try:
-                    catalogue_id = await self.resolve(client, entry["anilist_id"])
+                    catalogue_id = await self.resolve(
+                        client, entry["anilist_id"], settings
+                    )
                     # Two AniList ids can name one work: the second finds the
                     # work the first added (or would add) and adds nothing.
                     owner = owners.get(catalogue_id)
                     if owner is not None:
-                        self._record(
-                            dry_run,
+                        record(
                             external_id,
                             status=IN_LIBRARY,
                             title=title,
@@ -382,11 +398,14 @@ class AniListImportList:
                             }
                         )
                         continue
-                    manga_id = await self.add_work(catalogue_id)
+                    manga_id = await self.add_work(
+                        catalogue_id,
+                        settings.default_language,
+                        settings.import_list_monitor_mode,
+                    )
                 except ImportListSkip as skip:
                     reason = str(skip)
-                    self._record(
-                        dry_run,
+                    record(
                         external_id,
                         status=SKIPPED,
                         title=title,
@@ -406,8 +425,7 @@ class AniListImportList:
                     logger.warning(
                         "AniList import of %s failed: %s", external_id, reason
                     )
-                    self._record(
-                        dry_run,
+                    record(
                         external_id,
                         status=ERROR,
                         title=title,
@@ -423,8 +441,7 @@ class AniListImportList:
                     )
                     continue
                 owners[catalogue_id] = manga_id
-                self._record(
-                    dry_run,
+                record(
                     external_id,
                     status=ADDED,
                     title=title,
