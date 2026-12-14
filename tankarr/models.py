@@ -134,6 +134,12 @@ class EmptyLibraryFolderDeleteRequest(BaseModel):
     folders: list[str] = Field(min_length=1, max_length=100)
 
 
+class LibraryNamingApplyRequest(BaseModel):
+    """Apply the configured naming templates; ``snapshot`` is from the preview."""
+
+    snapshot: str
+
+
 class LibraryOrphanDeleteRequest(BaseModel):
     """Which untracked library folders to remove; empty means all of them."""
 

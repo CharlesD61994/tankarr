@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     log_level: str = "info"
     data_dir: Path = Path("data")
     library_dir: Path = Path("data/library")
+    # Series folder and file name templates; the defaults are naming v2.
+    # Changing either renames nothing until the operator applies a preview.
+    library_folder_template: str = "{Series} ({Authors})"
+    library_file_template: str = "{Series} - {Volume} {Chapter} [{Language}]"
     import_dir: Path | None = None
     frontend_dir: Path | None = None
     default_language: str = "en"
@@ -500,6 +504,20 @@ class Settings(BaseSettings):
                 "credentials, path, query, or fragment"
             )
         return normalized
+
+    @field_validator("library_folder_template")
+    @classmethod
+    def validate_library_folder_template(cls, value: str) -> str:
+        from tankarr.naming import validate_template
+
+        return validate_template(value, kind="folder")
+
+    @field_validator("library_file_template")
+    @classmethod
+    def validate_library_file_template(cls, value: str) -> str:
+        from tankarr.naming import validate_template
+
+        return validate_template(value, kind="file")
 
     @field_validator("reader_kind")
     @classmethod

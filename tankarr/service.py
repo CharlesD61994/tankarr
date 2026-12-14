@@ -75,6 +75,7 @@ from tankarr.monitoring import (
 from tankarr.naming import (
     LIBRARY_NAMING_FORMAT,
     LIBRARY_NAMING_VERSION,
+    NamingTemplates,
     chapter_filename,
     final_library_path,
 )
@@ -231,6 +232,10 @@ class ExternalImportConflict(RuntimeError):
     pass
 
 
+class LibraryRenameError(RuntimeError):
+    """A library-wide rename failed; its files were moved back."""
+
+
 class SeriesRenameError(RuntimeError):
     pass
 
@@ -252,6 +257,8 @@ LEGACY_LIBRARY_ROOTS = (Path("/library"),)
 LOCAL_CONTENT_FINGERPRINT_VERSION = b"tankarr-local-pages-v1\0"
 READER_ARTWORK_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 MANAGED_ARTWORK_SUFFIXES = {*READER_ARTWORK_SUFFIXES, ".tbn"}
+# Naming templates the library files were last laid out with.
+LIBRARY_NAMING_APPLIED_SETTING = "__library_naming_templates"
 
 
 def _update_local_content_fingerprint(
@@ -1124,7 +1131,9 @@ class TankarrService:
                 ).exists()
             )
             and not self._confined_library_path(
-                final_library_path(self._library_root(), manga, imported_chapter),
+                final_library_path(
+                    self._library_root(), manga, imported_chapter, self._naming()
+                ),
                 self._library_root(),
             ).exists()
         )
@@ -1152,7 +1161,7 @@ class TankarrService:
 
         root = self._library_root()
         destination = self._confined_library_path(
-            final_library_path(root, manga, imported_chapter), root
+            final_library_path(root, manga, imported_chapter, self._naming()), root
         )
         self._assert_library_paths_not_shared(
             manga_id, {str(imported_chapter["id"])}, [destination]
@@ -1277,7 +1286,7 @@ class TankarrService:
         chapter_id = str(existing["id"])
         root = self._library_root()
         destination = self._confined_library_path(
-            final_library_path(root, manga, chapter), root
+            final_library_path(root, manga, chapter, self._naming()), root
         )
         recorded = (
             self._recorded_library_path(str(existing["library_path"]), root)
@@ -1501,7 +1510,8 @@ class TankarrService:
 
         root = self._library_root()
         destination = self._confined_library_path(
-            final_library_path(root, current_manga, imported_chapter), root
+            final_library_path(root, current_manga, imported_chapter, self._naming()),
+            root,
         )
         self._assert_library_paths_not_shared(
             current_manga["id"], {str(imported_chapter["id"])}, [destination]
@@ -1966,7 +1976,7 @@ class TankarrService:
                 continue
             source = self._recorded_library_path(str(recorded), root)
             destination = self._confined_library_path(
-                final_library_path(root, renamed, chapter), root
+                final_library_path(root, renamed, chapter, self._naming()), root
             )
             if source != destination:
                 pairs.append((source, destination))
@@ -1999,6 +2009,14 @@ class TankarrService:
                     candidates[source_cover] = destination_cover
 
         pairs = sorted(candidates.items(), key=lambda item: str(item[0]))
+        targets: dict[Path, Path] = {}
+        for source, destination in pairs:
+            if destination in targets:
+                raise FileExistsError(
+                    f"Artwork {targets[destination]} and {source} would both "
+                    f"move to {destination}"
+                )
+            targets[destination] = source
         self._preflight_library_file_deletions([source for source, _ in pairs], root)
         for source, destination in pairs:
             if source.is_symlink() or not source.is_file():
@@ -5004,7 +5022,7 @@ class TankarrService:
             if not chapter.get("downloaded") and not library_path and not job_paths:
                 continue
             expected = self._confined_library_path(
-                final_library_path(root, manga, chapter), root
+                final_library_path(root, manga, chapter, self._naming()), root
             )
             if library_path:
                 managed_path = self._recorded_library_path(str(library_path), root)
@@ -5042,7 +5060,7 @@ class TankarrService:
                 continue
             managed = snapshot.file(
                 chapter.get("library_path")
-                or final_library_path(root, other_manga, chapter)
+                or final_library_path(root, other_manga, chapter, self._naming())
             )
             for raw in job_paths:
                 if snapshot.file(raw) != managed:
@@ -5092,7 +5110,9 @@ class TankarrService:
                         f"Refusing deletion while pending job {job['id']} has no "
                         "resolvable manga/chapter destination"
                     ) from exc
-                destination = snapshot.file(final_library_path(root, manga, chapter))
+                destination = snapshot.file(
+                    final_library_path(root, manga, chapter, self._naming())
+                )
             else:
                 raise UnsafeLibraryPath(
                     f"Refusing deletion while active job {job['id']} has no "
@@ -5967,6 +5987,12 @@ class TankarrService:
                     )
             if not dry_run:
                 self.last_library_organization = result
+                if result.get("naming_change_pending"):
+                    logger.warning(
+                        "Library naming templates changed; no file was renamed. "
+                        "Review GET /api/library/naming/preview and apply it with "
+                        "POST /api/library/naming/apply."
+                    )
 
         if reconcile_reader:
             result["komga_scan"] = await self._request_komga_scan(
@@ -6011,7 +6037,12 @@ class TankarrService:
                 deferred=True,
             )
 
-        if manga_ids is None and not dry_run and not pending_jobs:
+        renaming = getattr(self, "_naming_override", None) is not None
+        if not dry_run and manga_ids is None and not renaming:
+            applied = self._applied_naming()
+            if getattr(self, "_applied_naming_unsaved", False):
+                self._set_applied_naming(applied)
+        if manga_ids is None and not dry_run and not pending_jobs and not renaming:
             skipped = self._organization_skip(root)
             if skipped is not None:
                 return skipped
@@ -6050,7 +6081,7 @@ class TankarrService:
                         else {**chapter, "volume": None}
                     )
                     destination = self._confined_library_path(
-                        final_library_path(root, manga, named), root
+                        final_library_path(root, manga, named, self._naming()), root
                     )
                 except (UnsafeLibraryPath, ValueError) as exc:
                     warnings.append(f"Chapter {chapter['id']}: {exc}")
@@ -6058,6 +6089,32 @@ class TankarrService:
                 desired_owners.setdefault(destination, []).append(chapter["id"])
                 candidates.append((manga, chapter, source, destination))
         snapshot_candidates = list(candidates)
+
+        if renaming and getattr(self, "_naming_check_shared", True):
+            # A template that drops a distinguishing token can send two series
+            # into one folder, where their covers and books would mix. That is
+            # refused before any file is touched or any duplicate is resolved.
+            folder_owners: dict[Path, set[str]] = defaultdict(set)
+            entered: set[Path] = set()
+            for _manga, chapter, source, destination in candidates:
+                folder_owners[destination.parent].add(str(chapter["manga_id"]))
+                if source.parent != destination.parent:
+                    entered.add(destination.parent)
+            shared = [
+                f"Naming collision: series {', '.join(sorted(owners))} would "
+                f"share the folder {folder}"
+                for folder, owners in sorted(folder_owners.items())
+                if len(owners) > 1 and folder in entered
+            ]
+            if shared:
+                return self._organization_report(
+                    chapters_scanned=chapters_scanned,
+                    downloaded_files=downloaded_files,
+                    warnings=shared,
+                    organization_blocked=True,
+                    dry_run=dry_run,
+                    proposed_moves=self._proposed_moves(candidates),
+                )
 
         # After a restart a replacement may be durable but not yet retired or
         # normalized. It is not an accidental duplicate of the old release.
@@ -6387,7 +6444,29 @@ class TankarrService:
                     )
                 )
 
+        sidecar_pairs: list[tuple[Path, Path]] = []
+        if renaming and not warnings:
+            # Artwork moves with its books. Its destinations are checked now,
+            # so a collision blocks the rename before any book has moved.
+            try:
+                sidecar_pairs = self._series_rename_sidecar_pairs(
+                    [
+                        (plan.source, plan.destination)
+                        for plan in plans
+                        if plan.source != plan.destination and not plan.adopt_existing
+                    ],
+                    root,
+                )
+            except (OSError, UnsafeLibraryPath) as exc:
+                warnings.append(f"Artwork collision: {exc}")
+
         if warnings:
+            extra: dict[str, Any] = {}
+            if dry_run:
+                extra = {
+                    "dry_run": True,
+                    "proposed_moves": self._proposed_moves(candidates),
+                }
             return self._organization_report(
                 chapters_scanned=chapters_scanned,
                 downloaded_files=downloaded_files,
@@ -6395,6 +6474,7 @@ class TankarrService:
                 hashes_to_record=hashed,
                 warnings=warnings,
                 organization_blocked=True,
+                **extra,
             )
 
         if dry_run:
@@ -6418,6 +6498,17 @@ class TankarrService:
                         if kind != "move"
                         else "Normalize the filename without replacing existing content.",
                         safe=plan.chapter_id not in cyclic_ids,
+                    )
+                )
+            for source, destination in sidecar_pairs:
+                actions.append(
+                    self._repair_action(
+                        "",
+                        "artwork",
+                        source,
+                        destination,
+                        "Move artwork together with its books.",
+                        safe=True,
                     )
                 )
             paths = {root, root / ".tankarr-library-id"}
@@ -6479,6 +6570,7 @@ class TankarrService:
                 planned_adoptions=sum(plan.adopt_existing for plan in plans),
                 planned_duplicate_removals=planned_duplicate_removals,
                 hashes_to_record=hashed,
+                proposed_moves=self._proposed_moves(candidates),
             )
 
         moved = 0
@@ -6486,6 +6578,7 @@ class TankarrService:
         normalized_records = 0
         hashes_recorded = 0
         source_parents: set[Path] = set()
+        moved_pairs: list[tuple[Path, Path]] = []
         execution_warnings: list[str] = []
         ordered, cycles = self._relocation_order(plans)
         for plan in cycles:
@@ -6512,10 +6605,23 @@ class TankarrService:
             elif plan.source != plan.destination:
                 moved += 1
                 source_parents.add(plan.source.parent)
+                moved_pairs.append((plan.source, plan.destination))
             elif changed:
                 normalized_records += 1
             if plan.records_new_hash:
                 hashes_recorded += 1
+
+        if moved_pairs and manga_ids is None:
+            # A book's poster and the series cover.jpg follow the files, as
+            # they do on a series rename; otherwise a naming template change
+            # leaves the artwork behind in the old folder. A series rename
+            # moves its own artwork, so its scoped pass leaves it alone.
+            try:
+                self._move_series_sidecars(
+                    self._series_rename_sidecar_pairs(moved_pairs, root)
+                )
+            except (OSError, UnsafeLibraryPath) as exc:
+                execution_warnings.append(f"Unable to move artwork sidecars: {exc}")
 
         directories_removed = 0
         if source_parents:
@@ -6554,9 +6660,159 @@ class TankarrService:
             )
         return report
 
+    @staticmethod
+    def _proposed_moves(
+        candidates: list[tuple[dict[str, Any], dict[str, Any], Path, Path]],
+    ) -> list[dict[str, str]]:
+        return [
+            {
+                "chapter_id": str(chapter["id"]),
+                "path": str(source),
+                "destination": str(destination),
+            }
+            for _manga, chapter, source, destination in candidates
+            if source != destination
+        ]
+
+    def _naming(self) -> NamingTemplates:
+        """Templates the library is laid out with.
+
+        Changing ``TANKARR_LIBRARY_*_TEMPLATE`` does not rename anything by
+        itself: the library keeps its applied layout until the operator
+        reviews a preview and applies it (``rename_library``).
+        """
+
+        override = getattr(self, "_naming_override", None)
+        if override is not None:
+            return override
+        return self._applied_naming()
+
+    def _configured_naming(self) -> NamingTemplates:
+        return NamingTemplates.from_settings(getattr(self, "settings", None))
+
+    def _applied_naming(self) -> NamingTemplates:
+        cached = getattr(self, "_applied_naming_cache", None)
+        if cached is not None:
+            return cached
+        database = getattr(self, "database", None)
+        if database is None:
+            return self._configured_naming()
+        stored = database.get_setting(LIBRARY_NAMING_APPLIED_SETTING)
+        if stored is None:
+            # A library without tracked files takes the configured templates
+            # at once; an existing one keeps the layout its files have. The
+            # choice is saved by the next organization pass, never by a read.
+            stored = (
+                ""
+                if database.list_downloaded_chapters()
+                else self._configured_naming().stamp
+            )
+            self._applied_naming_unsaved = True
+        self._applied_naming_cache = NamingTemplates.from_stamp(stored)
+        return self._applied_naming_cache
+
+    def _set_applied_naming(self, naming: NamingTemplates) -> None:
+        self.database.save_setting(LIBRARY_NAMING_APPLIED_SETTING, naming.stamp)
+        self._applied_naming_cache = naming
+        self._applied_naming_unsaved = False
+
+    def _organize_with_naming(
+        self,
+        naming: NamingTemplates,
+        root: Path,
+        dry_run: bool,
+        *,
+        rollback: bool = False,
+    ) -> dict[str, Any]:
+        self._naming_override = naming
+        # A rollback restores the previous layout, shared folders included.
+        self._naming_check_shared = not rollback
+        try:
+            return self._organize_library_files(root, dry_run)
+        finally:
+            self._naming_override = None
+            self._naming_check_shared = True
+
+    async def rename_library(self, *, snapshot: str | None = None) -> dict[str, Any]:
+        """Preview, or apply, a rename of the library to the configured templates.
+
+        Without ``snapshot`` this changes nothing and returns every proposed
+        move (books and artwork) and every collision. With the ``snapshot`` of
+        an unchanged, collision-free preview it applies the moves. If any book
+        or artwork move fails, every file is moved back under the applied
+        templates; nothing is deleted, and the rename can be retried.
+        """
+
+        if snapshot is not None:
+            self.assert_mutations_allowed()
+        async with self._mutation_lock:
+            if snapshot is not None and bool(getattr(self.komga, "configured", False)):
+                await self.komga.prepare_for_moves()
+            result = await asyncio.to_thread(self._rename_library_locked, snapshot)
+        if snapshot is not None:
+            result["komga_scan"] = await self._request_komga_scan(
+                bool(result.get("scan_required"))
+            )
+        return result
+
+    def _rename_library_locked(self, snapshot: str | None) -> dict[str, Any]:
+        root = self._library_root()
+        configured = self._configured_naming()
+        applied = self._applied_naming()
+        preview = self._organize_with_naming(configured, root, True)
+        preview["naming_change_pending"] = configured != applied
+        if snapshot is None:
+            return preview
+        if configured == applied:
+            raise ValueError("The configured naming templates are already applied")
+        if not preview.get("snapshot") or preview["snapshot"] != snapshot:
+            raise ValueError(
+                "Library rename preview is stale; review a new preview before applying."
+            )
+        if (
+            preview.get("organization_blocked")
+            or preview.get("deferred")
+            or preview.get("planned_duplicate_removals")
+            or preview.get("replacement_files_deferred")
+            or any(not action["safe"] for action in preview.get("actions") or [])
+        ):
+            raise ValueError("Library rename needs manual review; no file was changed.")
+
+        result = self._organize_with_naming(configured, root, False)
+        if not result.get("organization_blocked") and not result.get("warnings"):
+            self._set_applied_naming(configured)
+            self.database.save_setting(
+                "__library_organization_stamp", self._organization_stamp()
+            )
+            self.last_library_organization = result
+            return result
+
+        # Put every book and its artwork back under the applied templates.
+        rollback = self._organize_with_naming(applied, root, False, rollback=True)
+        failure = list(result.get("warnings") or ["Library rename failed"])
+        if rollback.get("organization_blocked") or rollback.get("warnings"):
+            self.last_library_organization = self._organization_report(
+                warnings=[
+                    "Library rename failed and its automatic rollback is incomplete",
+                    *failure,
+                    *list(rollback.get("warnings") or []),
+                ],
+                organization_blocked=True,
+            )
+            raise LibraryRenameError(
+                "Library rename failed and automatic rollback is incomplete; "
+                "library mutations are now blocked"
+            )
+        raise LibraryRenameError(
+            f"Library rename failed and was rolled back: {failure[0]}"
+        )
+
     def _organization_stamp(self) -> str:
         revision = ",".join(self.database.library_revision())
-        return f"{LIBRARY_NAMING_VERSION}|{__version__}|{revision}"
+        # The applied naming templates are part of the layout being checked.
+        naming = self._naming().stamp
+        stamp = f"{LIBRARY_NAMING_VERSION}|{__version__}|{revision}"
+        return f"{stamp}|{naming}" if naming else stamp
 
     def _organization_skip(self, root: Path) -> dict[str, Any] | None:
         """Skip the startup walk when the library has not changed since the last one.
@@ -6699,7 +6955,7 @@ class TankarrService:
             )
         source = self._recorded_library_path(str(recorded), root)
         destination = self._confined_library_path(
-            final_library_path(root, manga, chapter), root
+            final_library_path(root, manga, chapter, self._naming()), root
         )
         if source == destination and str(recorded) == str(destination):
             return destination
@@ -6901,11 +7157,15 @@ class TankarrService:
             str(chapter["id"]),
         )
 
-    @staticmethod
-    def _organization_report(**updates: Any) -> dict[str, Any]:
+    def _organization_report(self, **updates: Any) -> dict[str, Any]:
+        naming = self._naming()
+        configured = self._configured_naming()
         result: dict[str, Any] = {
+            "naming_change_pending": configured != naming,
             "naming_version": LIBRARY_NAMING_VERSION,
-            "naming_format": LIBRARY_NAMING_FORMAT,
+            "naming_format": LIBRARY_NAMING_FORMAT
+            if naming.is_default
+            else f"{naming.folder}/{naming.file}.cbz",
             "chapters_scanned": 0,
             "downloaded_files": 0,
             "dry_run": False,
@@ -8544,7 +8804,10 @@ class TankarrService:
             else:
                 try:
                     planned_path = self._confined_library_path(
-                        final_library_path(library_root, manga, chapter), library_root
+                        final_library_path(
+                            library_root, manga, chapter, self._naming()
+                        ),
+                        library_root,
                     )
                 except (UnsafeLibraryPath, ValueError) as exc:
                     self.database.update_job(
