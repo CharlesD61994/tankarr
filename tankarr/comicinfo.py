@@ -88,6 +88,16 @@ def build_comic_info(manga: dict, chapter: dict, page_count: int) -> bytes:
         "Year",
         release_date[:4] if len(release_date) >= 4 else series_metadata.get("year"),
     )
+    if release_date:
+        from datetime import date
+
+        try:
+            issued = date.fromisoformat(release_date[:10])
+        except ValueError:
+            pass
+        else:
+            add("Month", issued.month)
+            add("Day", issued.day)
     add("LanguageISO", chapter["language"])
     links = book_metadata.get("links") or series_metadata.get("links") or []
     add(

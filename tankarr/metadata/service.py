@@ -3246,6 +3246,10 @@ class MetadataService:
                 f"volume-{key}",
                 prepared,
             )
+            if content.startswith((b"\xff\xd8", b"\x89PNG", b"RIFF")):
+                from tankarr.portable import save_original
+
+                await asyncio.to_thread(save_original, self.settings, stored, content)
             artwork = self._with_displaced_automatic(
                 {
                     **stored,

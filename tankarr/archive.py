@@ -106,6 +106,12 @@ def replace_comic_info(
             if not images:
                 raise ValueError("CBZ contains no supported image pages")
             snapshot = {"comic_info": None, "page_count": len(images)}
+    if snapshot["comic_info"]:
+        from tankarr.portable import owned, refresh_xml
+
+        with zipfile.ZipFile(path) as archive:
+            if owned(archive):
+                comic_info = refresh_xml(snapshot["comic_info"], comic_info)
     if snapshot["comic_info"] == comic_info:
         return {
             "page_count": snapshot["page_count"],

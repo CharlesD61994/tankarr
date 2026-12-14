@@ -1,3 +1,4 @@
+import {BookCovers} from "./PortableCovers";
 import { useEffect, useState } from "react";
 import { Cover, Icon, Modal } from "../components";
 import { t } from "../i18n";
@@ -14,6 +15,7 @@ const SUPPORTED_ARTWORK_UPLOAD_TYPES = new Set([
 
 export default function VolumeCoverDialog({
   volume,
+  seriesId, refresh,
   coverUrl,
   manual,
   saving,
@@ -23,6 +25,7 @@ export default function VolumeCoverDialog({
   onReject,
 }: {
   volume: string;
+  seriesId?: string; refresh?:()=>void;
   coverUrl: string | null;
   manual: boolean;
   saving: boolean;
@@ -78,6 +81,7 @@ export default function VolumeCoverDialog({
         </>
       }
     >
+      {seriesId && <BookCovers id={seriesId} volume={volume} refresh={refresh}/>}
       <p className="muted">
         {t("A cover chosen here, or a poster saved beside the book with the same name, is used instead of the catalogue and the archive's first page. Metadata refresh keeps that choice. Uploaded images are fitted to a 1000×1500 JPEG without stretching or cropping.")}
       </p>

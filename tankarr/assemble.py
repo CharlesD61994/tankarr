@@ -717,6 +717,19 @@ class BookAssembler:
                 result, retirement = await self._finish_thread(
                     self._publish_and_retire, plan, packaged, confirmation_snapshot
                 )
+        if getattr(self.service, "covers", None):
+            try:
+                result["cover_status"] = await self.service.covers.assembled(
+                    manga_id, plan["volume"]
+                )
+                if result["cover_status"] == "embedded":
+                    current = self.database.get_chapter(result["chapter"]["id"])
+                    result["chapter"].update(
+                        {field: current[field] for field in ("library_sha256", "pages")}
+                    )
+                    result["page_count"] = current["pages"]
+            except Exception:  # noqa: BLE001 - optional artwork must not fail assembly
+                result["cover_status"] = "failed"
         result.pop("_already_imported", None)
         has_paths = retirement.pop("_has_paths", False)
         retirement["komga_scan"] = await self.service._request_komga_reconciliation(

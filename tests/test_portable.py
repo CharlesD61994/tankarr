@@ -1,0 +1,401 @@
+import io
+import time
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+import pytest
+from PIL import Image
+
+from tankarr.archive import replace_comic_info, sha256
+from tankarr.cover_routes import Covers
+from tankarr.cover_search import Catalogue, Edition, Options, best, inspect_image, match
+from tankarr.metadata.service import MetadataService
+from tankarr.portable import edit, owned
+from tankarr.service import TankarrService
+from tests.test_assemble import complete_book as complete_book
+
+ISBN = "9780306406157"
+
+
+def picture(w=800, h=1200):
+    out = io.BytesIO()
+    Image.effect_noise((w, h), 65).save(out, "JPEG", quality=94)
+    return out.getvalue()
+
+
+def row():
+    return dict(
+        title="Example, Vol. 12",
+        language="en",
+        publisher="Example Press",
+        isbn=ISBN,
+        date="2025",
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(language="ja"),
+        dict(language="fr"),
+        dict(title="Example, Vol. 11"),
+        dict(title="Example Omnibus Vol. 12"),
+        dict(title="Example Collector Vol. 12"),
+        dict(publisher="Other"),
+        dict(isbn=""),
+        dict(date="2023"),
+    ],
+)
+def test_ambiguity(change):
+    assert not match(
+        {**row(), **change},
+        ["Example"],
+        "12",
+        Edition(publisher="Example Press"),
+        dict(isbn=ISBN, release_date="2025-05"),
+    )
+
+
+def test_resolution():
+    def candidate(w, h):
+        return dict(**inspect_image(picture(w, h), Options()), verified=True, isbn=ISBN)
+
+    small = candidate(799, 1200)
+    assert small["width"] == 799 and not best([small])
+    normal = candidate(800, 1200)
+    large = candidate(1600, 2400)
+    large["visual"] = normal["visual"]
+    assert best([normal, large]) == large
+    assert best([normal, {**large, "verified": False}]) == normal
+    assert best([normal, {**large, "isbn": "other"}]) is None
+    assert best([]) is None
+
+
+@pytest.fixture
+def book(tmp_path):
+    path = tmp_path / "book.cbz"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("0001.jpg", b"original")
+        z.writestr("0002.png", b"second")
+        z.writestr(
+            "ComicInfo.xml",
+            b'<ComicInfo><Unknown>keep</Unknown><Pages><Page Image="1" Bookmark="chapter"/></Pages></ComicInfo>',
+        )
+    return path
+
+
+def test_roundtrip(book):
+    original = TankarrService._local_cbz_content_sha256(book)
+    first = picture()
+    second = picture(850)
+    digests = []
+    for data in (first, first, second):
+        edit(book, data, sha256(book), digests.append)
+        assert digests[-1] == sha256(book)
+        with zipfile.ZipFile(book) as z:
+            assert z.read(z.namelist()[0]) == data
+            assert len(z.namelist()) == 4
+            xml = ET.fromstring(z.read("ComicInfo.xml"))
+            assert xml.findtext("PageCount") == "3"
+            assert xml.find("Pages/Page[@Bookmark]").get("Image") == "2"
+        assert TankarrService._local_cbz_content_sha256(book) == original
+    replace_comic_info(
+        book, b"<ComicInfo><PageCount>3</PageCount><Title>New</Title></ComicInfo>"
+    )
+    edit(book, None, sha256(book), digests.append)
+    with zipfile.ZipFile(book) as z:
+        assert not owned(z)
+        assert [z.read(i) for i in z.namelist()[:2]] == [b"original", b"second"]
+        xml = ET.fromstring(z.read("ComicInfo.xml"))
+        assert xml.findtext("PageCount") == "2" and xml.findtext("Unknown") == "keep"
+        assert xml.find("Pages/Page").get("Image") == "1"
+
+
+def test_rollback(book):
+    before = book.read_bytes()
+
+    def fail(_):
+        raise RuntimeError
+
+    with pytest.raises(RuntimeError):
+        edit(book, picture(), sha256(book), fail)
+    assert book.read_bytes() == before
+
+
+def test_unmarked_collision(book):
+    with zipfile.ZipFile(book, "a") as z:
+        z.writestr("000000.jpg", b"mine")
+    before = book.read_bytes()
+    with pytest.raises(ValueError):
+        edit(book, picture(), sha256(book), print)
+    assert book.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_unavailable(monkeypatch):
+    c = Catalogue()
+
+    async def offline(*args):
+        raise OSError
+
+    monkeypatch.setattr(c, "fetch", offline)
+    assert await c.search(["Example"], "12", Edition(), {}, Options()) == (
+        [],
+        ["Google Books", "Open Library"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_automatic(complete_book, monkeypatch):
+    db, service, assembler, _ = complete_book
+    meta = MetadataService(service.settings, db, None, {}, [])
+    covers = service.covers = Covers(service, meta)
+    db.save_setting(
+        "covers.options",
+        Options(
+            automatic=True,
+            assembly=True,
+            embed=True,
+            publisher="Example Press",
+            providers=["Google Books"],
+        ).model_dump_json(),
+    )
+    db.save_volume_metadata("manga-1", "12", dict(isbn=ISBN))
+    monkeypatch.setattr("tankarr.cover_search.watermark_warning", lambda _: None)
+    image = picture()
+
+    async def records(*args):
+        yield dict(**row(), url="fixture")
+
+    async def fetch(*args):
+        covers.catalogue.cache["fixture"] = (time.monotonic() + 60, image)
+        return image
+
+    monkeypatch.setattr(covers.catalogue, "records", records)
+    monkeypatch.setattr(covers.catalogue, "fetch", fetch)
+    preview = assembler.preview("manga-1", "12")
+    result = await assembler.assemble("manga-1", "12", preview["confirmation_snapshot"])
+    if result["cover_status"] == "failed":
+        await covers.apply("manga-1", "12", "auto")
+    assert result["cover_status"] == "embedded"
+    path = Path(result["path"])
+    chapter = db.get_chapter(result["chapter"]["id"])
+    assert chapter["library_sha256"] == sha256(path)
+    assert service._local_cbz_content_sha256(path) == chapter["local_import_sha256"]
+    with zipfile.ZipFile(path) as z:
+        assert z.read(owned(z)) == image
+    assert await covers.apply("manga-1", "12", "auto") == "protected"
+
+
+@pytest.mark.asyncio
+async def test_manual_and_rollback(complete_book, monkeypatch):
+    db, service, assembler, _ = complete_book
+    meta = MetadataService(service.settings, db, None, {}, [])
+    covers = service.covers = Covers(service, meta)
+    preview = assembler.preview("manga-1", "12")
+    result = await assembler.assemble("manga-1", "12", preview["confirmation_snapshot"])
+    assert result["cover_status"] == "disabled"
+    path = Path(result["path"])
+    raw = picture(1300, 1960)
+    await meta.upload_volume_artwork("manga-1", "12", raw)
+    assert await covers.apply("manga-1", "12", "auto") == "protected"
+    before = path.read_bytes()
+    previous = path.with_suffix(".jpg").read_bytes()
+    replacement = picture()
+    covers.catalogue.cache["fixture"] = (time.monotonic() + 60, replacement)
+    db.save_setting("covers.options", Options(embed=True).model_dump_json())
+
+    def fail(*args):
+        raise OSError("disk")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "mark_chapter_downloaded", fail)
+        with pytest.raises(OSError):
+            await covers.apply(
+                "manga-1",
+                "12",
+                "select",
+                inspect_image(replacement, Options())["digest"],
+            )
+    assert (
+        path.read_bytes() == before
+        and path.with_suffix(".jpg").read_bytes() == previous
+    )
+    await covers.apply("manga-1", "12", "embed")
+    with zipfile.ZipFile(path) as z:
+        assert z.read(owned(z)) == raw
+    assert db.get_chapter(result["chapter"]["id"])["pages"] == 7
+    await covers.apply("manga-1", "12", "restore")
+    assert db.get_chapter(result["chapter"]["id"])["pages"] == 6
+
+
+@pytest.mark.asyncio
+async def test_provider_details(monkeypatch):
+    import json
+
+    c = Catalogue()
+    monkeypatch.setattr("tankarr.cover_search.watermark_warning", lambda _: None)
+    data = picture()
+
+    async def fetch(url, params=None):
+        if "googleapis" in url:
+            return json.dumps(
+                {
+                    "items": [
+                        {
+                            "volumeInfo": {
+                                "title": "Example Vol. 12",
+                                "publisher": "Example Press",
+                                "language": "en",
+                                "industryIdentifiers": [
+                                    {"type": "ISBN_13", "identifier": ISBN}
+                                ],
+                                "imageLinks": {
+                                    "thumbnail": "https://books.google.com/small",
+                                    "large": "https://books.google.com/full",
+                                },
+                            }
+                        }
+                    ]
+                }
+            ).encode()
+        if "api/books" in url:
+            return json.dumps(
+                {
+                    "ISBN:" + ISBN: {
+                        "details": {
+                            "title": "Example Vol. 12",
+                            "publishers": ["Example Press"],
+                            "languages": [{"key": "/languages/eng"}],
+                            "isbn_13": [ISBN],
+                            "covers": [4],
+                        }
+                    }
+                }
+            ).encode()
+        assert url.endswith(("/full", "4-L.jpg?default=false"))
+        return data
+
+    monkeypatch.setattr(c, "fetch", fetch)
+    rows, errors = await c.search(
+        ["Example"],
+        "12",
+        Edition(publisher="Example Press"),
+        dict(isbn=ISBN),
+        Options(),
+    )
+    assert not errors and len(rows) == 2 and all(r["verified"] for r in rows)
+    assert best(rows)["provider"] == "Google Books"
+
+
+def test_settings_api(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from tankarr.app import create_app
+    from tankarr.config import Settings
+    from tests.test_deletion import manga, provision_library_identity
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        library_dir=tmp_path / "library",
+        reader_kind="none",
+        auth_required=False,
+    )
+    provision_library_identity(settings)
+    app = create_app(settings)
+    app.state.database.upsert_manga(manga(), "en", "none")
+    client = TestClient(app)
+    url = "/api/manga/manga-1/covers"
+    initial = client.post(url, json={"action": "status"}).json()
+    assert not initial["options"]["embed"]
+    initial["edition"]["publisher"] = "Example Press"
+    body = {**initial, "action": "save"}
+    assert client.post(url, json=body).status_code == 200
+    assert (
+        client.post(url, json={"action": "status"}).json()["edition"]["publisher"]
+        == "Example Press"
+    )
+    body["options"]["minimum"] = [0, -1]
+    assert client.post(url, json=body).status_code == 409
+    client.close()
+
+
+@pytest.mark.asyncio
+async def test_batch(complete_book, monkeypatch):
+    db, service, _, _ = complete_book
+    covers = Covers(service, MetadataService(service.settings, db, None, {}, []))
+    db.save_setting("covers.options", Options(batch=True).model_dump_json())
+
+    async def apply(mid, vol, action):
+        if vol == "2":
+            raise OSError
+        return "missing"
+
+    monkeypatch.setattr(covers, "apply", apply)
+    await covers.run("manga-1", ["1", "2", "3"])
+    assert covers.history("manga-1")[0]["results"] == {
+        "1": "missing",
+        "2": "failed",
+        "3": "missing",
+    }
+
+
+def test_watermark(monkeypatch):
+    from types import SimpleNamespace
+
+    from tankarr.cover_search import watermark_warning
+
+    monkeypatch.setattr("tankarr.cover_search.shutil.which", lambda _: "tesseract")
+    monkeypatch.setattr(
+        "tankarr.cover_search.subprocess.run",
+        lambda *a, **k: SimpleNamespace(stdout=b"SAMPLE PREVIEW"),
+    )
+    assert watermark_warning(picture()) == "possible watermark"
+
+
+def test_blurry():
+    out = io.BytesIO()
+    Image.new("RGB", (800, 1200), "gray").save(out, "PNG")
+    info = inspect_image(out.getvalue(), Options())
+    assert "low detail" in info["defects"]
+    assert not best([{**info, "verified": True, "isbn": ISBN}])
+
+
+@pytest.mark.asyncio
+async def test_assembly_survives_search_failure(complete_book, monkeypatch):
+    db, service, assembler, _ = complete_book
+    covers = service.covers = Covers(
+        service, MetadataService(service.settings, db, None, {}, [])
+    )
+    db.save_setting(
+        "covers.options",
+        Options(automatic=True, assembly=True, embed=True).model_dump_json(),
+    )
+
+    async def unavailable(*args):
+        raise TimeoutError
+
+    monkeypatch.setattr(covers, "search", unavailable)
+    preview = assembler.preview("manga-1", "12")
+    result = await assembler.assemble("manga-1", "12", preview["confirmation_snapshot"])
+    assert result["cover_status"] == "failed"
+    with zipfile.ZipFile(result["path"]) as z:
+        assert not owned(z)
+        assert ET.fromstring(z.read("ComicInfo.xml")).findtext("PageCount") == "6"
+
+
+def test_legacy_without_xml(tmp_path):
+    path = tmp_path / "legacy.cbz"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("1.jpg", b"page")
+    edit(
+        path,
+        picture(),
+        sha256(path),
+        lambda _: None,
+        lambda _: b"<ComicInfo><Series>Legacy</Series></ComicInfo>",
+    )
+    with zipfile.ZipFile(path) as z:
+        assert z.read("1.jpg") == b"page"
+        assert ET.fromstring(z.read("ComicInfo.xml")).findtext("Series") == "Legacy"

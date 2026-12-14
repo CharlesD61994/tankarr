@@ -1,3 +1,4 @@
+import {SeriesCovers} from "../components/PortableCovers";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api";
@@ -597,6 +598,7 @@ export default function SeriesPage({ id }: { id: string }) {
                 <span className="muted series-year" title={years.title ?? undefined}> ({years.label})</span>
               ) : null}
             </h1>
+            <SeriesCovers key={manga.id} id={manga.id}/>
             <div className="chip-row">
               <StatusPill kind={publication.kind} title={publication.title}>
                 {publication.label}
@@ -1025,6 +1027,7 @@ export default function SeriesPage({ id }: { id: string }) {
       ) : null}
       {volumeCover ? (
         <VolumeCoverDialog
+          seriesId={manga.id} refresh={()=>void load(true)}
           volume={volumeCover.volume}
           coverUrl={volumeArtwork(manga, volumeCover.volume)?.artwork_url ?? null}
           manual={volumeCoverIsManual(manga, volumeCover.volume)}

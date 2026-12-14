@@ -1644,12 +1644,16 @@ class TankarrService:
     @staticmethod
     def _local_cbz_content_sha256(path: Path) -> str:
         digest = hashlib.sha256(LOCAL_CONTENT_FINGERPRINT_VERSION)
+        from tankarr.portable import owned
+
         with zipfile.ZipFile(path) as archive:
+            cover = owned(archive)
             entries = sorted(
                 (
                     entry
                     for entry in archive.infolist()
-                    if not entry.is_dir()
+                    if entry is not cover
+                    and not entry.is_dir()
                     and Path(entry.filename).suffix.lower() in IMAGE_SUFFIXES
                 ),
                 key=lambda entry: entry.filename.casefold(),

@@ -2360,6 +2360,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await asyncio.wait({initialization_task}, timeout=0.25)
         yield
         lifecycle_tasks.extend(discovery_tasks)
+        lifecycle_tasks.extend(service.covers.jobs.values())
         for task in lifecycle_tasks:
             task.cancel()
         for task in lifecycle_tasks:
@@ -3210,6 +3211,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=502,
                 detail=f"Artwork upload failed ({type(exc).__name__})",
             ) from exc
+
+    from tankarr.cover_routes import register_covers
+
+    register_covers(app, service, metadata, require_volume_number)
 
     @app.post("/api/manga/{manga_id}/volumes/{volume}/artwork-upload")
     async def upload_volume_artwork(manga_id: str, volume: str, request: Request):

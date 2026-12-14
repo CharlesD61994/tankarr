@@ -1,0 +1,197 @@
+"""Reversible CBZ cover edits. A name alone never grants ownership."""
+
+import hashlib
+import os
+import shutil
+import uuid
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from tankarr.archive import (
+    IMAGE_SUFFIXES,
+    MAX_COMIC_INFO_BYTES,
+    fsync_directory,
+    sha256,
+    validate_cbz,
+)
+from tankarr.cover_search import Options, inspect_image
+
+MARK = b"Tankarr:front:v1:"
+XML = "ComicInfo.xml"
+
+
+def owned(archive):
+    marked = [i for i in archive.infolist() if i.comment.startswith(MARK)]
+    if not marked:
+        return None
+    item = marked[0]
+    if (
+        len(marked) != 1
+        or item.file_size > 20 * 1024**2
+        or item.filename not in ("000000.jpg", "000000.png", "000000.webp")
+        or item.comment
+        != MARK + hashlib.sha256(archive.read(item)).hexdigest().encode()
+    ):
+        raise ValueError("Invalid cover signature")
+    return item
+
+
+def parse(data):
+    if len(data) > MAX_COMIC_INFO_BYTES or b"<!DOCTYPE" in data.replace(b"\0", b""):
+        raise ValueError("Unsafe ComicInfo")
+    root = ET.fromstring(data)
+    if root.tag != "ComicInfo":
+        raise ValueError("Unexpected ComicInfo")
+    return root
+
+
+def refresh_xml(old, new):
+    root = parse(old)
+    for node in parse(new):
+        if node.tag == "Pages":
+            continue
+        existing = root.find(node.tag)
+        if existing is None:
+            root.append(node)
+        else:
+            existing.text = node.text
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def adjust(data, count, had, add):
+    root = parse(data)
+    pages = root.find("Pages")
+    if pages is None:
+        pages = ET.SubElement(root, "Pages")
+    for page in list(pages.findall("Page")):
+        index = int(page.attrib["Image"])
+        if not 0 <= index < count + had:
+            raise ValueError("Invalid page index")
+        if had and index == 0:
+            pages.remove(page)
+        else:
+            page.set("Image", str(index + add - had))
+    if add:
+        pages.insert(0, ET.Element("Page", Image="0", Type="FrontCover"))
+    if not len(pages):
+        root.remove(pages)
+    total = root.find("PageCount")
+    if total is None:
+        total = ET.SubElement(root, "PageCount")
+    total.text = str(count + add)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def edit(path, content, expected, commit, fallback=None, *, edition_verified=False):
+    if not expected or sha256(path) != expected:
+        raise ValueError("Archive differs from ledger")
+    temp = path.with_name(f".{uuid.uuid4().hex}.partial")
+    backup = temp.with_suffix(".rollback")
+    try:
+        with zipfile.ZipFile(path) as src:
+            previous = owned(src)
+            if previous is None and content is None:
+                return expected
+            names = src.namelist()
+            if len({n.casefold() for n in names}) != len(names) or any(
+                n.casefold() == XML.casefold() and n != XML for n in names
+            ):
+                raise ValueError("Duplicate archive entries")
+            items = [
+                i for i in src.infolist() if i is not previous and i.filename != XML
+            ]
+            images = [
+                i.filename
+                for i in items
+                if Path(i.filename).suffix.lower() in IMAGE_SUFFIXES
+            ]
+            if not images:
+                raise ValueError("No original pages")
+            if XML in names:
+                if src.getinfo(XML).file_size > MAX_COMIC_INFO_BYTES:
+                    raise ValueError("Metadata too large")
+                data = src.read(XML)
+                if fallback and content:
+                    root = parse(data)
+                    for field in parse(fallback(len(images))):
+                        if root.find(field.tag) is None:
+                            root.append(field)
+                        elif edition_verified and field.tag in ("GTIN", "Publisher"):
+                            root.find(field.tag).text = field.text
+                    data = ET.tostring(root, encoding="utf-8")
+            elif fallback:
+                data = fallback(len(images))
+            else:
+                raise ValueError("Missing metadata")
+            xml = adjust(data, len(images), previous is not None, content is not None)
+            with zipfile.ZipFile(temp, "x") as dst:
+                dst.comment = src.comment
+                if content is not None:
+                    info = inspect_image(content, Options())
+                    suffix = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}[
+                        info["format"]
+                    ]
+                    cover = zipfile.ZipInfo("000000." + suffix)
+                    if cover.filename >= min(n.casefold() for n in images):
+                        raise ValueError("Cannot safely sort cover first")
+                    first = min(images, key=str.casefold)
+                    if (
+                        src.getinfo(first).file_size == len(content)
+                        and src.read(first) == content
+                    ):
+                        raise ValueError(
+                            "First original page already contains this cover"
+                        )
+                    cover.comment = MARK + info["digest"].encode()
+                    dst.writestr(cover, content)
+                for i in items:
+                    with (
+                        src.open(i) as reader,
+                        dst.open(i, "w", force_zip64=True) as writer,
+                    ):
+                        shutil.copyfileobj(reader, writer, 1024**2)
+                dst.writestr(XML, xml)
+        digest = validate_cbz(temp)["sha256"]
+        with zipfile.ZipFile(temp) as check:
+            parse(check.read(XML))
+            if bool(owned(check)) != (content is not None):
+                raise ValueError("Invalid cover")
+        shutil.copymode(path, temp)
+        with temp.open("rb") as handle:
+            os.fsync(handle.fileno())
+        os.link(path, backup)
+        try:
+            if sha256(path) != expected:
+                raise ValueError("Book changed")
+            os.replace(temp, path)
+            try:
+                fsync_directory(path.parent)
+                commit(digest)
+            except BaseException:
+                os.replace(backup, path)
+                raise
+        finally:
+            if temp.exists():
+                backup.unlink(missing_ok=True)
+        backup.unlink(missing_ok=True)
+        return digest
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def save_original(settings, stored, content):
+    import tempfile
+
+    directory = settings.data_dir / "cover-originals"
+    directory.mkdir(exist_ok=True)
+    key = stored["sha256"]
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as f:
+        temporary = Path(f.name)
+        try:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+            temporary.replace(directory / key)
+        finally:
+            temporary.unlink(missing_ok=True)

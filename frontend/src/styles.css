@@ -5146,3 +5146,17 @@ select.input option {
     grid-template-columns: 1fr;
   }
 }
+
+.portable-covers {
+  min-width: 0;
+  padding: 12px;
+  margin-block: 10px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.portable-covers summary { cursor: pointer; }
+.portable-covers label { display: flex; gap: 8px; align-items: center; margin-block: 8px; }
+.portable-covers input[type="number"] { width: 7em; }
+.portable-covers input[type="checkbox"] { width: auto; }
+.portable-covers .artwork-upload-row { margin-top: 12px; }

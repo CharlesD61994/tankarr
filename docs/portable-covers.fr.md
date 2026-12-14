@@ -1,0 +1,61 @@
+# Couvertures anglaises et CBZ portables
+
+## Mise en service
+
+Cette branche part du commit `1f4577c`. Les recherches à l’assemblage, les lots, les nouvelles écritures automatiques de CBZ et les relances sont désactivés par défaut. Les boutons explicites d’intégration et de restauration agissent immédiatement.
+
+1. Sur une fiche de série, ouvrir **Official volume covers · English**. Renseigner le titre anglais, le nom exact de l’éditeur et le type d’édition. Par exemple, saisir VIZ Media si la fiche du catalogue indique exactement ce nom. Enregistrer avec **Save settings**. Le titre, l’éditeur et le type en haut du panneau concernent cette série. Les options suivantes sont communes à toutes les séries.
+2. Choisir les fournisseurs et leur ordre, ou désactiver les deux. Une recherche transmet aux catalogues l’ISBN ou le titre et le numéro du tome. Les seuils largeur × hauteur sont 800 × 1200, 1200 × 1800 et 1600 × 2400. Chaque dimension doit atteindre le minimum. Les seuils doivent être positifs et croissants.
+3. Ouvrir **Choose cover** sur un tome anglais géré. Si nécessaire, saisir l’ISBN-13 vérifié de ce tome et cliquer sur **Save reference**. Laisser vide pour revenir au catalogue. **Search and choose cover** affiche les images téléchargeables et leurs caractéristiques. Cliquer sur l’image pour examiner l’original. Vérifier notamment la langue, les mentions d’édition et les filigranes. **Select** autorise explicitement une image incertaine ou trop petite. Le bouton d’import existant accepte aussi les images personnelles.
+4. **Find official cover automatically** exige une correspondance stricte. Avec **Embed covers directly in CBZ** désactivé, les résultats sont enregistrés comme affiches séparées. **Embed cover in CBZ** écrit le choix courant dans le fichier. Après un import personnel, enregistrer puis rouvrir le dialogue pour intégrer l’image. **Restore original cover** retire seulement l’entrée ajoutée au CBZ. L’affiche séparée reste disponible. Utiliser **Remove custom cover** après la restauration pour libérer le choix externe. Komga peut privilégier cette affiche tant qu’elle existe.
+5. Pour les nouveaux assemblages, cocher **Automatically find official volume covers**, **Apply during assembly** et **Embed covers directly in CBZ**. L’assemblage automatique des livres lui-même conserve son réglage indépendant. Pour la collection, activer le traitement par lot, enregistrer puis lancer **Find all official volume covers**. Vérifier l’option d’intégration avant le lancement. Les choix épinglés et affiches externes modifiées sont protégés. Une recherche stricte réussie est aussi épinglée pour résister aux prochains rafraîchissements.
+6. La file traite une série à la fois, avec progression par tome. Les dix derniers résultats de lots ou d’assemblages sont conservés. **Retry failed volumes** reprend les échecs, absences et demandes de vérification. La relance automatique optionnelle effectue une seconde tentative par lot après 60 secondes pour les absences et erreurs. La file en mémoire ne reprend pas automatiquement après redémarrage. Relancer le lot dans ce cas.
+
+## Architecture et garanties
+
+- `SeriesPage` et `VolumeCoverDialog` conservent le POST et DELETE `/api/manga/{id}/volumes/{volume}/artwork-upload`. Les actions supplémentaires utilisent POST `/api/manga/{id}/covers` et les aperçus GET `/api/covers/preview/{digest}`. Les affiches existantes passent par `MetadataService`, son cache, `volume_metadata`, les JPG externes et la synchronisation Komga.
+- `assembly_batch.py` appelle `BookAssembler.assemble` pour les lots et le moniteur. Le même point sert à l’assemblage individuel. Le chemin local `_package` et le chemin déporté `_accept_prepared` vérifient d’abord les pages. Le serveur intervient après `_publish_and_retire` et avant la notification finale au lecteur. Une panne de catalogue laisse un tome valide avec son historique de provenance. Un observateur indépendant du système de fichiers peut voir le livre avant la seconde écriture.
+- `portable.py` refuse les empreintes absentes ou divergentes, les livres adoptés via la couche de service, les noms ambigus et les ordres incompatibles. Un seul CBZ géré doit correspondre au numéro de tome. Le système de fichiers doit permettre les liens physiques et renommages atomiques. Prévoir au moins la taille d’une copie du plus gros livre en espace libre dans la bibliothèque.
+- Le nom `000000.jpg`, PNG ou WebP précède les pages `000001` de Tankarr. Le commentaire de l’entrée ZIP contient une marque de version et le SHA-256 de l’image. Un nom ou une ressemblance ne justifie jamais de supprimer une page. Éviter les utilitaires qui effacent les commentaires ZIP. Cette marque détecte les incohérences mais ne constitue pas une signature cryptographique de l’éditeur.
+- Les octets des pages et leur ordre sont conservés. Les entrées ZIP peuvent être réécrites. Le XML est complété avec le générateur ComicInfo existant, les index sont décalés et la nouvelle page est marquée FrontCover. Les crédits, titres, genres, résumé et direction dépendent des métadonnées présentes. Les dates complètes fournissent mois et jour. La langue reste celle du livre. Un assemblage conserve ses notes et ses sources. Un choix manuel d’image ne certifie pas les autres champs bibliographiques.
+- Le fichier temporaire est testé par CRC, lecture du XML et contrôle de la couverture. Le SHA-256 du fichier et le nombre de pages sont mis à jour en transaction SQLite avec le déplacement du signet Tankarr. Le calcul d’identité des pages exclut la seule entrée marquée et vérifiée. Une exception pendant la transaction rétablit le CBZ précédent et, pour une sélection de catalogue, le JPG. Une coupure brutale entre renommage et validation SQLite peut nécessiter une restauration. Ne pas supprimer les fichiers .rollback avant diagnostic.
+- Le même chemin est transmis à Komga via les mécanismes existants, sans écriture dans sa base. Un échec de synchronisation distante après publication ne révoque pas l’écriture locale. Déclencher une analyse puis une actualisation des métadonnées si nécessaire. Contrôler les signets sur un tome test, car le décalage d’une page et la politique de réindexation du lecteur peuvent influer sur la progression.
+
+## Sources et qualité
+
+[Google Books](https://developers.google.com/books/docs/v1/using) fournit les données de volume et la plus grande image annoncée par imageLinks. [Open Library](https://openlibrary.org/dev/docs/api/books) fournit des détails d’édition par ISBN et [Covers](https://openlibrary.org/dev/docs/api/covers) la taille L. Les résultats au niveau de l’œuvre sans preuve d’édition restent manuels. Les redirections non validées et URL hors des hôtes prévus ne sont pas suivies. Le cache mémoire est limité à 64 Mio et une heure. Les départs de requêtes sont espacés de 1,1 seconde au minimum par processus, avec pause après HTTP 429. Les quotas peuvent évoluer. Utiliser uniquement les images dont l’utilisation est autorisée.
+
+Les catalogues existants de Tankarr (MangaBaka, AniList, Kitsu, MyAnimeList, MangaUpdates notamment) restent utiles pour les titres et métadonnées. Une affiche de série, la première page locale ou une couverture communautaire MangaDex ne garantit pas une édition anglaise. Aucun connecteur de téléchargement direct VIZ Media, Kodansha, Yen Press ou Seven Seas n’a été activé. Aucun accès documenté et autorisé à leurs originaux pleine résolution n’a été confirmé ici. Utiliser leurs fiches pour vérifier l’ISBN et, si autorisé, importer une image. Aucun contournement ou extraction de site.
+
+Le mode automatique exige un ISBN-13 valide concordant, un titre ou alias exact, le tome exact, l’anglais, un éditeur configuré concordant et une édition standard sans conflit de date connu. Omnibus, collector et éditions spéciales restent manuels. Le numéro doit être explicite sous la forme Vol. ou Volume. La validation des cas incertains, l’anglais et la protection des choix sont imposés. Les images admissibles dont les empreintes visuelles divergent fortement nécessitent un contrôle. Sinon la résolution, le détail puis l’ordre des fournisseurs départagent les résultats.
+
+Les dimensions et le format sont lus après décodage. Les indices de faible détail, répétition de pixels, quantification JPEG, proportions inhabituelles et l’OCR Tesseract anglais sur les candidats automatiques peuvent bloquer la sélection. L’OCR absent ou en erreur impose une vérification. Ces heuristiques ne garantissent ni l’absence de filigranes, ni la netteté, ni l’authenticité. Limites de 20 Mio et 40 mégapixels, sous réserve des limites propres au gestionnaire d’affiches. Les nouveaux JPEG, PNG et WebP fixes compatibles sont intégrés sans réencodage ni agrandissement. Le JPG externe suit la convention Tankarr de 1000 × 1500 avec marges. Pour les anciennes affiches sans original ou les imports GIF/AVIF, seule la version normalisée est disponible. Choisir un nouvel original si nécessaire.
+
+## Docker, Coolify et sauvegardes
+
+Aucune migration de schéma ni nouvelle variable d’environnement. Les clés `covers.*` utilisent la table SQLite `setting`. Sauvegarder tout `/config`, y compris `tankarr.sqlite3`, les affiches et `cover-originals/`, ainsi que `/library` et les paramètres Coolify. Les originaux sont conservés sans purge automatique. Ne pas confondre le cache temporaire des recherches et ce répertoire persistant.
+
+1. Noter l’image et le commit précédents. Suspendre les traitements et arrêter Tankarr. Effectuer un instantané cohérent des volumes persistants sur le VPS. Avec des montages hôtes, remplacer les chemins ci-dessous. Prévoir une destination distincte, privée et suffisamment grande.
+
+   ```sh
+   tar -C /chemin/config -cpf /sauvegarde/config.tar .
+   tar -C /chemin/library -cpf /sauvegarde/library.tar .
+   sha256sum /sauvegarde/config.tar /sauvegarde/library.tar > /sauvegarde/SHA256SUMS
+   ```
+
+2. Depuis un clone du fork qui contient la branche, construire avec le Dockerfile racine. Si le commit n’est que local, le pousser d’abord avec `git push -u origin feature/portable-covers`. Vérifier les workflows du fork, qui peuvent publier une image de branche.
+
+   ```sh
+   git fetch origin
+   git switch feature/portable-covers
+   git pull --ff-only origin feature/portable-covers
+   revision=$(git rev-parse HEAD)
+   docker build --build-arg TANKARR_COMMIT="$revision" -t "tankarr:portable-$revision" .
+   ```
+
+3. Dans Coolify, sélectionner le fork GitHub, la branche `feature/portable-covers`, le mode Dockerfile, la racine du dépôt et le port interne 8787. Conserver les volumes `/config`, `/library`, `/import` et les autres montages existants, PUID, PGID, UMASK, secrets, préfixe URL et paramètres Komga. Vérifier les droits d’écriture et le contrôle de disponibilité `/api/ready`. Avec Compose, remplacer localement l’image amont par l’image personnalisée ou activer `build: .` à la place de la ligne image, comme indiqué dans le fichier fourni.
+4. Tester d’abord sur une copie de la bibliothèque, avec un dossier de configuration distinct et sans automatisation. Vérifier un volume avec `unzip -t livre.cbz`, `unzip -Z1 livre.cbz` et `unzip -p livre.cbz ComicInfo.xml`. Tester une restauration, une actualisation, le scan Komga et l’ouverture dans Komic. Ne jamais démarrer deux instances sur les mêmes données.
+5. Pour mettre à jour, sauvegarder de nouveau, intégrer les changements amont dans une branche de test, relancer les tests puis construire avec un nouveau tag de commit. Déployer après vérification. Un redéploiement de la branche ne récupère pas automatiquement les changements amont.
+6. Pour revenir à l’original, arrêter la version personnalisée, conserver les données actuelles à part, vérifier `sha256sum -c /sauvegarde/SHA256SUMS`, puis restaurer les deux archives dans des répertoires vides avec `tar -xpf /sauvegarde/config.tar -C /chemin/config` et la commande équivalente pour la bibliothèque. Rétablir l’image précédente et ses montages avant redémarrage. Un simple changement d’image laisse les CBZ modifiés. L’ancienne version peut compter la couverture dans son empreinte de contenu. L’instantané restaure aussi les anciennes positions et perd les changements postérieurs.
+
+Voir également le [rapport sur les traductions officielles](official-translations.fr.md).
