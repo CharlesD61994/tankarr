@@ -151,7 +151,13 @@ together with Tesseract's script detection. When those three pages are
 inconclusive and show no foreign letters, for example because they are silent
 action pages, Tankarr reads up to four more pages between them. At least two
 of these pages must independently confirm English dialogue for OCR to confirm
-the book. Non-Latin letters on any extra page require manual review, even if
+the book. On noisy low-resolution scans, a sampled page also counts when it
+holds at least four distinct common English words of three or more letters,
+such as "you", "what" and "know". A line repeated on several sampled pages,
+such as a scanlation credit or watermark, is excluded from both the first
+check and the extra samples. If repeated credits provide the only evidence
+of English, the book stays in review even in an English release pack.
+Non-Latin letters on any extra page require manual review, even if
 the release is tagged English or the other books confirm English.
 
 | Evidence | Result |
