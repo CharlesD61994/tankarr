@@ -658,6 +658,26 @@ CREATE TABLE IF NOT EXISTS adopted_file (
     UNIQUE (root_id, relative_path)
 );
 
+-- Entries an import list (AniList) has already handled, per list account
+-- (the AniList user name, case-folded): a new user name starts with an empty
+-- history and does not inherit the previous account's outcomes. An entry is
+-- never added twice: a work the operator later removes stays removed. An entry
+-- whose last attempt hit a transient error ('error') or that the operator
+-- queued again ('retry') is tried on the next sync.
+CREATE TABLE IF NOT EXISTS import_list_item (
+    provider TEXT NOT NULL,
+    account TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    catalogue_id TEXT,
+    manga_id TEXT,
+    status TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (provider, account, external_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_metadata_source_manga
     ON metadata_source_record(manga_id, entity_type, entity_key);
 
@@ -965,7 +985,7 @@ def clean_release_title(value: object) -> str:
 
 # Increment whenever initialize adds or changes a schema migration. The marker is
 # committed only after initialization succeeds; upgrades are backed up beforehand.
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 
 class Database:
@@ -8825,6 +8845,101 @@ class Database:
                 """,
                 (str(key), str(signature), utc_now()),
             )
+
+    def import_list_items(self, provider: str, account: str) -> list[dict[str, Any]]:
+        """The ledger of one list account; an added work no longer in the
+        library reads as 'removed' (the operator deleted it)."""
+
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT item.provider, item.account, item.external_id, item.title, "
+                "item.catalogue_id, item.manga_id, "
+                "CASE WHEN item.status IN ('added', 'in_library') "
+                "AND item.manga_id IS NOT NULL AND manga.id IS NULL "
+                "THEN 'removed' ELSE item.status END AS status, "
+                "item.reason, item.created_at, item.updated_at "
+                "FROM import_list_item AS item "
+                "LEFT JOIN manga ON manga.id = item.manga_id "
+                "WHERE item.provider = ? AND item.account = ? "
+                "ORDER BY item.updated_at DESC, item.external_id",
+                (str(provider), str(account)),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def record_import_list_item(
+        self,
+        provider: str,
+        account: str,
+        external_id: str,
+        *,
+        status: str,
+        title: str = "",
+        catalogue_id: str | None = None,
+        manga_id: str | None = None,
+        reason: str = "",
+    ) -> None:
+        now = utc_now()
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO import_list_item (
+                    provider, account, external_id, title, catalogue_id,
+                    manga_id, status, reason, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(provider, account, external_id) DO UPDATE SET
+                    title = excluded.title,
+                    catalogue_id = excluded.catalogue_id,
+                    manga_id = excluded.manga_id,
+                    status = excluded.status,
+                    reason = excluded.reason,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    str(provider),
+                    str(account),
+                    str(external_id),
+                    str(title or ""),
+                    catalogue_id,
+                    manga_id,
+                    str(status),
+                    str(reason or "")[:500],
+                    now,
+                    now,
+                ),
+            )
+
+    def requeue_import_list_items(
+        self,
+        provider: str,
+        account: str,
+        *,
+        from_status: str,
+        to_status: str,
+        reason: str,
+        external_ids: list[str] | None = None,
+    ) -> int:
+        """Move entries of one status to another (skipped → retry)."""
+
+        query = (
+            "UPDATE import_list_item SET status = ?, reason = ?, updated_at = ? "
+            "WHERE provider = ? AND account = ? AND status = ?"
+        )
+        params: list[Any] = [
+            str(to_status),
+            str(reason),
+            utc_now(),
+            str(provider),
+            str(account),
+            str(from_status),
+        ]
+        if external_ids is not None:
+            if not external_ids:
+                return 0
+            query += f" AND external_id IN ({','.join('?' * len(external_ids))})"
+            params.extend(str(item) for item in external_ids)
+        with self.connect() as connection:
+            return int(connection.execute(query, params).rowcount)
 
     def dismissed_alerts(self) -> dict[str, str]:
         with self.connect() as connection:
