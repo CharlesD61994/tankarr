@@ -47,6 +47,45 @@ WANTED_SEARCH_LAST_RESULT_SETTING = "__runtime_wanted_search_last_result"
 DECISIONS_NOTIFIED_SETTING = "__runtime_decisions_notified"
 
 
+def books_in_progress(
+    database: Database, settings: Settings, manga_id: str, current: list[dict[str, Any]]
+) -> set[str]:
+    """Book numbers something is already bringing in, so no search is due.
+
+    Only a live download occupies a slot: an imported book whose library
+    file was deleted must be searched again. Pack hints occupy every volume
+    they cover while the download is pending; a queued release occupies its
+    volume; with automatic assembly on, a book whose chapter files are all
+    ready will be assembled instead.
+    """
+
+    taken = {
+        str(volume)
+        for volume in database.pending_book_volumes([manga_id]).get(manga_id, set())
+    }
+    taken.update(
+        str(int(str(row["volume"])))
+        for row in current
+        if row.get("queue_status") and str(row.get("volume") or "").isdigit()
+    )
+    if settings.assemble_books_automatically:
+        from tankarr.series_units import load_series_units
+
+        taken.update(
+            str(int(str(group["volume"])))
+            for group in load_series_units(database, manga_id)["books"]
+            if group.get("can_assemble") and str(group.get("volume") or "").isdigit()
+        )
+    taken.update(
+        str(release["volume"])
+        for release in current
+        if release.get("volume")
+        and not release.get("chapter")
+        and release.get("queue_status")
+    )
+    return taken
+
+
 class ReleaseMonitor:
     """Periodically refresh monitored titles and safely queue only new releases."""
 
@@ -1220,6 +1259,8 @@ class ReleaseMonitor:
                         manga_id,
                     )
                     safe = [item for item in safe if str(item["id"]) not in vetoed]
+                if getattr(self.settings, "book_upgrade_enabled", False):
+                    safe = self._proven_whole_books(manga_id, safe)
                 if not safe:
                     continue
                 outcome = await self.service.delete_duplicate_chapter_files(
@@ -1239,6 +1280,37 @@ class ReleaseMonitor:
                 ", ".join(outcome.get("volumes") or []),
             )
         return {"deleted": deleted, "series": touched, "enabled": True}
+
+    def _proven_whole_books(
+        self, manga_id: str, candidates: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """With chapters treated as placeholders, a book retires its chapter
+        files only when the pages prove it holds every one of them. An
+        unreadable or unchecked chapter, or one the book lacks, keeps all the
+        chapter files of that book, so the work stays readable from them."""
+
+        from tankarr.content_alignment import INSIDE
+
+        verdicts = self.database.content_alignment(manga_id)
+        refused: set[str] = set()
+        for item in self.service.duplicate_chapter_files(manga_id):
+            volume = str(item.get("duplicate_of_volume") or "")
+            row = verdicts.get(str(item["id"])) or {}
+            if row.get("verdict") != INSIDE or str(row.get("volume") or "") != volume:
+                refused.add(volume)
+        kept = [
+            item
+            for item in candidates
+            if str(item.get("duplicate_of_volume") or "") not in refused
+        ]
+        if len(kept) < len(candidates):
+            logger.info(
+                "Kept the chapter files of %s for book(s) %s: their pages are "
+                "not all proven inside the book",
+                manga_id,
+                ", ".join(sorted(refused)),
+            )
+        return kept
 
     async def upgrade_chapters_to_books(
         self, *, max_series: int = 3, cooldown_hours: float = 24
@@ -1273,13 +1345,23 @@ class ReleaseMonitor:
             ):
                 continue
             books = self.service.chapter_covered_books(manga_id)
-            pending = {
-                str(volume)
-                for volume in self.database.pending_book_volumes([manga_id]).get(
-                    manga_id, set()
-                )
-            }
-            books = [book for book in books if str(book) not in pending]
+            if not books:
+                continue
+            # The same books the missing-volume hunt leaves alone: a live
+            # download, a queued volume job, an automatic assembly. A book
+            # the operator ignored is not wanted in any form.
+            taken = books_in_progress(
+                self.database,
+                self.settings,
+                manga_id,
+                self.database.preferred_missing_releases(manga_id),
+            )
+            taken.update(
+                str(item["volume_key"])
+                for item in self.database.list_volume_monitor_overrides(manga_id)
+                if item.get("state") == "ignored"
+            )
+            books = [book for book in books if str(book) not in taken]
             if not books:
                 continue
             attempts[manga_id] = now
@@ -2039,20 +2121,6 @@ class ReleaseMonitor:
         publication = publication_summary(manga, data)
         continuing = publication["status"] == "continuing" or publication["paused"]
         current = self.database.preferred_missing_releases(str(manga["id"]))
-        busy_volumes = {
-            int(str(row["volume"]))
-            for row in current
-            if row.get("queue_status") and str(row.get("volume") or "").isdigit()
-        }
-        if self.settings.assemble_books_automatically:
-            from tankarr.series_units import load_series_units
-
-            busy_volumes.update(
-                int(str(group["volume"]))
-                for group in load_series_units(self.database, str(manga["id"]))["books"]
-                if group.get("can_assemble")
-                and str(group.get("volume") or "").isdigit()
-            )
         offered_chapters = {
             str(release["chapter"])
             for release in current
@@ -2092,22 +2160,8 @@ class ReleaseMonitor:
         missing = sorted(set(missing))
         if not missing:
             return {"grabbed": [], "errors": [], "searched_volumes": []}
-        # Only a live download occupies a missing slot. An imported book
-        # whose library file was deleted must be searched again; pack hints
-        # occupy every volume they cover while the download is pending.
-        taken = {
-            str(volume)
-            for volume in self.database.pending_book_volumes([str(manga["id"])]).get(
-                str(manga["id"]), set()
-            )
-        }
-        taken.update(str(volume) for volume in busy_volumes)
-        taken.update(
-            str(release["volume"])
-            for release in current
-            if release.get("volume")
-            and not release.get("chapter")
-            and release.get("queue_status")
+        taken = books_in_progress(
+            self.database, self.settings, str(manga["id"]), current
         )
         pending = [volume for volume in missing if str(volume) in taken]
         missing = [volume for volume in missing if str(volume) not in taken]

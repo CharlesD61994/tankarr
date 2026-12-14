@@ -237,9 +237,13 @@ instead. A book whose chapters are all on disk and exactly mapped is shown as
 A book shown as **From chapters** is not missing, so Wanted does not search for
 it. **Replace chapters with books** (`TANKARR_BOOK_UPGRADE_ENABLED`, off by
 default) treats those chapters as placeholders: each Wanted pass searches the
-indexers and archive.org for up to 3 such series, each at most once a day. When
-the book arrives, the duplicate cleanup above removes the chapter files only if
-the book's pages contain them.
+indexers and archive.org for up to 3 such series, each at most once a day. It
+skips the same books as the missing-volume search (a download in progress, a
+queued volume, a book automatic assembly will build) and books you ignore.
+While it is on, the duplicate cleanup removes a book's chapter files only when
+the pages prove the book holds every one of them; an incomplete or unreadable
+book keeps all of them. A reader bookmark in a removed chapter moves to the
+same page in the book.
 
 Optional extras that no book contains, such as an omake, do not create shelf
 rows, missing-chapter counts or automatic download jobs. Pages bundled into
