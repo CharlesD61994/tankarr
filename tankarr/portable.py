@@ -185,7 +185,9 @@ def edit(
                         info["format"]
                     ]
                     cover = zipfile.ZipInfo("000000." + suffix)
-                    if cover.filename >= min(n.casefold() for n in images):
+                    if cover.filename >= min(n.casefold() for n in images) or any(
+                        Path(n).stem.strip("0") == "" for n in images
+                    ):
                         raise ValueError("Cannot safely sort cover first")
                     first = min(images, key=str.casefold)
                     if (
@@ -239,12 +241,13 @@ def edit(
         temp.unlink(missing_ok=True)
 
 
-def save_original(settings, stored, content):
+def save_original(settings, content):
     import tempfile
 
     directory = settings.data_dir / "cover-originals"
     directory.mkdir(exist_ok=True)
-    key = stored["sha256"]
+    # Two byte-distinct originals can render to the same canonical JPEG.
+    key = hashlib.sha256(content).hexdigest()
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as f:
         temporary = Path(f.name)
         try:

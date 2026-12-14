@@ -489,3 +489,48 @@ async def test_concurrent_embed_and_refresh(complete_book):
         assert z.read(owned(z)) == image and z.testzip() is None
         assert ET.fromstring(z.read("ComicInfo.xml")).findtext("PageCount") == "7"
     assert db.get_chapter(result["chapter"]["id"])["library_sha256"] == sha256(path)
+
+
+async def test_original_identity_and_bookmark_survive_roundtrip(complete_book):
+    import hashlib
+
+    from tankarr.portable import save_original
+
+    db, service, assembler, _ = complete_book
+    meta = MetadataService(service.settings, db, None, {}, [])
+    covers = Covers(service, meta)
+    result = await assembler.assemble(
+        "manga-1", "12", assembler.preview("manga-1", "12")["confirmation_snapshot"]
+    )
+    path = Path(result["path"])
+    db.save_reader_bookmark("manga-1", result["chapter"]["id"], page_index=3)
+    raw = picture()
+    other = raw + b"extra"
+    assert (
+        meta.artwork.prepare_bytes(raw)["content"]
+        == meta.artwork.prepare_bytes(other)["content"]
+    )
+    await meta.upload_volume_artwork("manga-1", "12", raw)
+    save_original(meta.settings, other)
+    await covers.apply("manga-1", "12", "embed")
+    with zipfile.ZipFile(path) as z:
+        assert z.read(owned(z)) == raw
+    assert db.reader_bookmark("manga-1")["page_index"] == 4
+    await covers.apply("manga-1", "12", "restore")
+    assert db.reader_bookmark("manga-1")["page_index"] == 3
+    before = sha256(path)
+    (
+        meta.settings.data_dir / "cover-originals" / hashlib.sha256(raw).hexdigest()
+    ).write_bytes(other)
+    with pytest.raises(ValueError, match="changed"):
+        await covers.apply("manga-1", "12", "embed")
+    assert sha256(path) == before
+
+
+def test_numeric_zero_page_collision(book):
+    with zipfile.ZipFile(book, "a") as z:
+        z.writestr("000000.png", b"my cover")
+    before = sha256(book)
+    with pytest.raises(ValueError, match="sort cover"):
+        edit(book, picture(), before, lambda _: None)
+    assert sha256(book) == before

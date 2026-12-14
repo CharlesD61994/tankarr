@@ -314,3 +314,31 @@ async def test_no_image_still_persists_proof_and_detects_changed_profile(
     assert new.reference("manga-1", "12")["isbn"] == ISBN
     db.save_setting("covers.edition.manga-1", Edition(kind="deluxe").model_dump_json())
     assert not new.reference("manga-1", "12").get("isbn")
+
+
+async def test_throttle_and_redirect_are_not_followed(monkeypatch):
+    import httpx
+
+    calls = []
+
+    async def respond(request):
+        calls.append(request.url.host)
+        if request.url.host == "openlibrary.org":
+            return httpx.Response(429, headers={"retry-after": "120"})
+        return httpx.Response(302, headers={"location": "https://example.invalid"})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    cat = Catalogue()
+    with pytest.raises(httpx.HTTPStatusError):
+        await cat.fetch("https://openlibrary.org/search.json")
+    with pytest.raises(ValueError, match="cooling"):
+        await cat.fetch("https://openlibrary.org/api/books")
+    cat.next_request = 0
+    with pytest.raises(httpx.HTTPStatusError):
+        await cat.fetch("https://books.google.com/image")
+    assert calls == ["openlibrary.org", "books.google.com"]

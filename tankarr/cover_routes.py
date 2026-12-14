@@ -309,7 +309,13 @@ class Covers:
                 _, _, key = self.meta.artwork_response(mid, vol)
                 if not key or not self.service._valid_sha256(key):
                     raise ValueError("Missing artwork hash")
-                original = self.meta.settings.data_dir / "cover-originals" / key
+                expected = self.record(mid, vol).get("artwork_original_sha256")
+                if expected and not self.service._valid_sha256(expected):
+                    raise ValueError("Invalid original digest")
+                # Phase 1 used the poster hash as a filename.
+                original = (
+                    self.meta.settings.data_dir / "cover-originals" / (expected or key)
+                )
                 if (
                     not original.is_file()
                     or original.is_symlink()
@@ -317,8 +323,6 @@ class Covers:
                 ):
                     raise ValueError("Missing original artwork")
                 content = await asyncio.to_thread(original.read_bytes)
-                record = self.record(mid, vol)
-                expected = record.get("artwork_original_sha256")
                 if expected and hashlib.sha256(content).hexdigest() != expected:
                     raise ValueError("Original artwork changed")
             elif action == "restore":
@@ -333,9 +337,7 @@ class Covers:
                     f"volume-{vol}-{digest}",
                     prepared,
                 )
-                await asyncio.to_thread(
-                    save_original, self.meta.settings, stored, content
-                )
+                await asyncio.to_thread(save_original, self.meta.settings, content)
                 artwork = {
                     **stored,
                     "original_sha256": digest,

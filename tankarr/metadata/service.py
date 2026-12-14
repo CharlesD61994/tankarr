@@ -3253,7 +3253,7 @@ class MetadataService:
             if content.startswith((b"\xff\xd8", b"\x89PNG", b"RIFF")):
                 from tankarr.portable import save_original
 
-                await asyncio.to_thread(save_original, self.settings, stored, content)
+                await asyncio.to_thread(save_original, self.settings, content)
                 stored["original_sha256"] = hashlib.sha256(content).hexdigest()
             artwork = self._with_displaced_automatic(
                 {
