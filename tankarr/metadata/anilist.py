@@ -112,13 +112,15 @@ def staff_credits(role: object) -> tuple[tuple[str, ...], str | None]:
             roles.append("translator")
         if "letter" in base:
             roles.append("letterer")
-        if "edit" in base:
+        if re.search(r"\bedit(?:or|ing)?s?\b", base):
             roles.append("editor")
         return tuple(roles), language
     roles = []
     if "story" in base or "original" in base or "writ" in base:
         roles.append("writer")
-    if ("art" in base and "touch-up" not in base) or "illustrat" in base:
+    if (
+        "art" in base and not re.search(r"\btouch[- ]?up\b", base)
+    ) or "illustrat" in base:
         roles.append("artist")
     return tuple(roles), None
 
