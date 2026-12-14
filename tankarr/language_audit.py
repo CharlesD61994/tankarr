@@ -242,6 +242,12 @@ def automatic_english_decision(
             "basis": "script_uncertain",
             "reason": "Additional OCR samples contain non-Latin letters. Confirm the page language manually.",
         }
+    if audit.get("repeated_text_review_required"):
+        return {
+            "verdict": "review",
+            "basis": "repeated_text",
+            "reason": "Repeated credits cannot establish the language of the dialogue",
+        }
     if audit.get("poor_english_signal"):
         return {
             "verdict": "review",
@@ -401,7 +407,6 @@ def _widen_inconclusive_sample(
     confirmed = 0
     foreign_letters = 0
     sampled = list(texts)
-    noisy = list(range(len(sampled)))
     with tempfile.TemporaryDirectory(prefix="tankarr-ocr-") as temporary:
         for number, index in enumerate(extra, start=1):
             prepared = Path(temporary) / f"widened-{number}.png"
@@ -413,17 +418,18 @@ def _widen_inconclusive_sample(
             if text is None:
                 continue
             sampled.append(text)
-            count = classify_english_text([text])["foreign_letter_count"]
-            if count:
-                foreign_letters += count
-            elif _confirms_english_alone(text):
-                confirmed += 1
-            else:
-                noisy.append(len(sampled) - 1)
-    # Repeats are judged against every sampled page, so a watermark that also
-    # sits on a confirmed page is still recognised as one.
+            foreign_letters += classify_english_text([text])["foreign_letter_count"]
+    # Filter across both batches before counting even clean, full-page text.
     unique = _without_repeated_lines(sampled)
-    dialogue = _english_dialogue_pages([unique[index] for index in noisy])
+    noisy = list(unique[: len(texts)])
+    for text in unique[len(texts) :]:
+        if _confirms_english_alone(text):
+            confirmed += 1
+        else:
+            noisy.append(text)
+    dialogue = _english_dialogue_pages(noisy)
+    if _english_dialogue_pages(sampled) > _english_dialogue_pages(unique):
+        evidence["repeated_text_review_required"] = True
     evidence["widened_sample"] = {
         "sampled_pages": len(extra),
         "confirmed_pages": confirmed,
@@ -438,6 +444,7 @@ def _widen_inconclusive_sample(
         return
     if confirmed + dialogue < 2:
         return
+    evidence.pop("repeated_text_review_required", None)
     evidence["initial_sample"] = {
         key: evidence.get(key)
         for key in ("verdict", "reason", "poor_english_signal", "word_count")
@@ -525,7 +532,23 @@ def audit_english_pages(
                     failures += 1
             except _SAMPLE_ERRORS:
                 failures += 1
+    # Keep raw script and noise evidence. Only independent lines can prove
+    # English, even when the unfiltered first pass would already confirm it.
     evidence = classify_english_text(texts)
+    unique = _without_repeated_lines(texts)
+    if not evidence["foreign_letter_count"]:
+        filtered = classify_english_text(unique)
+        if evidence["verdict"] == "confirmed":
+            evidence = filtered
+            if filtered["verdict"] != "confirmed":
+                evidence["repeated_text_review_required"] = True
+            elif sum(bool(t.strip()) for t in unique) == 1 and _widened_indexes(
+                len(pages), indexes
+            ):
+                # One page of clean text may be a credit on otherwise silent pages.
+                evidence.update(verdict="review", reason="Only one page contains text")
+        elif _english_dialogue_pages(texts) > _english_dialogue_pages(unique):
+            evidence["repeated_text_review_required"] = True
     evidence.update(
         {
             "sampled_pages": len(indexes),

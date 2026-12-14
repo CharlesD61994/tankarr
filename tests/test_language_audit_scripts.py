@@ -13,7 +13,15 @@ ENGLISH = (
 )
 
 
-def _fake_run(osd_script: str, text: str, *, confidence: float = 6.0):
+ENGLISH_2 = (
+    "What are you doing here? I thought you went home when the others left us behind."
+)
+ENGLISH_3 = "We will have to ask the captain if there is another way to cross the river tonight."
+
+
+def _fake_run(osd_script: str, text: str | list[str], *, confidence: float = 6.0):
+    samples = iter(text) if isinstance(text, list) else None
+
     def run(command, **_kwargs):
         if "osd" in command:
             return SimpleNamespace(
@@ -21,7 +29,9 @@ def _fake_run(osd_script: str, text: str, *, confidence: float = 6.0):
                 stdout=f"Script: {osd_script}\nScript confidence: {confidence}\n",
                 stderr="",
             )
-        return SimpleNamespace(returncode=0, stdout=text, stderr="")
+        return SimpleNamespace(
+            returncode=0, stdout=next(samples) if samples else text, stderr=""
+        )
 
     return run
 
@@ -42,7 +52,9 @@ def test_english_dialogue_outranks_a_japanese_script_guess_about_the_artwork(
         language_audit.shutil, "which", lambda _name: "/usr/bin/tesseract"
     )
     monkeypatch.setattr(
-        language_audit.subprocess, "run", _fake_run("Japanese", ENGLISH)
+        language_audit.subprocess,
+        "run",
+        _fake_run("Japanese", [ENGLISH, ENGLISH_2, ENGLISH_3]),
     )
 
     evidence = language_audit.audit_english_pages(_pages(tmp_path), detect_scripts=True)
@@ -363,7 +375,7 @@ def test_silent_first_samples_widen_to_pages_with_dialogue(tmp_path, monkeypatch
     evidence, decision = _audit_book(
         tmp_path,
         monkeypatch,
-        {3: SFX, 10: "", 16: "", 6: ENGLISH, 11: ENGLISH},
+        {3: SFX, 10: "", 16: "", 6: ENGLISH, 11: ENGLISH_2},
     )
 
     assert evidence["initial_sample"]["poor_english_signal"] is True
@@ -393,7 +405,7 @@ def test_foreign_letters_on_a_widened_page_keep_the_book_in_review(
     evidence, decision = _audit_book(
         tmp_path,
         monkeypatch,
-        {3: SFX, 6: ENGLISH, 8: ENGLISH, 11: "Привет мир это"},
+        {3: SFX, 6: ENGLISH, 8: ENGLISH_2, 11: "Привет мир это"},
     )
 
     assert evidence["widened_sample"]["confirmed_pages"] == 2
@@ -403,7 +415,7 @@ def test_foreign_letters_on_a_widened_page_keep_the_book_in_review(
 
 def test_a_book_whose_first_samples_confirm_reads_no_extra_pages(tmp_path, monkeypatch):
     evidence, _decision = _audit_book(
-        tmp_path, monkeypatch, {3: ENGLISH, 10: ENGLISH, 16: ENGLISH}
+        tmp_path, monkeypatch, {3: ENGLISH, 10: ENGLISH_2, 16: ENGLISH_3}
     )
 
     assert evidence["verdict"] == "confirmed"
@@ -414,7 +426,7 @@ def test_foreign_letters_after_silent_pages_prevent_metadata_fallback(
     tmp_path, monkeypatch
 ):
     evidence, decision = _audit_book(
-        tmp_path, monkeypatch, {6: ENGLISH, 8: ENGLISH, 11: "Привет мир это"}
+        tmp_path, monkeypatch, {6: ENGLISH, 8: ENGLISH_2, 11: "Привет мир это"}
     )
     assert decision["verdict"] == "review"
     assert evidence["foreign_letter_count"] > 0
@@ -422,7 +434,7 @@ def test_foreign_letters_after_silent_pages_prevent_metadata_fallback(
 
 def test_foreign_letters_on_extra_page_prevent_pack_confirmation(tmp_path, monkeypatch):
     evidence, decision = _audit_book(
-        tmp_path, monkeypatch, {3: SFX, 6: ENGLISH, 8: ENGLISH, 13: "Привет мир это"}
+        tmp_path, monkeypatch, {3: SFX, 6: ENGLISH, 8: ENGLISH_2, 13: "Привет мир это"}
     )
     other = {"automatic_decision": {"verdict": "confirmed", "basis": "ocr"}}
     pack = [other] * 4 + [{**evidence, "automatic_decision": decision}]
@@ -590,3 +602,32 @@ def test_english_dialogue_still_confirms_under_a_repeated_watermark(
 
     assert evidence["widened_sample"]["dialogue_pages"] == 2
     assert decision["verdict"] == "confirmed"
+
+
+@pytest.mark.parametrize("indexes", [(3, 10, 16), (6, 8), (3, 8)])
+def test_clean_repeated_credit_cannot_confirm_english(tmp_path, monkeypatch, indexes):
+    credit = WATERMARK + " and visit our website for more releases"
+    evidence, decision = _audit_book(
+        tmp_path, monkeypatch, {i: f"{credit} {i}!" for i in indexes}
+    )
+    assert evidence["verdict"] == "review"
+    assert evidence["widened_sample"]["confirmed_pages"] == 0
+    assert decision["verdict"] == "review"
+    english = {"automatic_decision": {"verdict": "confirmed", "basis": "ocr"}}
+    pack = [english] * 4 + [{**evidence, "automatic_decision": decision}]
+    assert (
+        language_audit.corroborate_release_language(pack)[4]["automatic_decision"][
+            "verdict"
+        ]
+        == "review"
+    )
+
+
+def test_repeated_credit_does_not_count_as_a_second_page(tmp_path, monkeypatch):
+    credit = WATERMARK + " and visit our website for more releases"
+    evidence, decision = _audit_book(
+        tmp_path, monkeypatch, {3: NOISY_DIALOGUE, 6: credit, 8: credit}
+    )
+    assert evidence["widened_sample"]["confirmed_pages"] == 0
+    assert evidence["widened_sample"]["dialogue_pages"] == 1
+    assert decision["verdict"] == "review"
