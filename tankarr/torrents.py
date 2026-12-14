@@ -359,6 +359,9 @@ class TorrentManager:
             logger.warning(
                 "Metadata-stalled torrent %s not removed: %s", job["info_hash"], exc
             )
+        self.database.block_failed_release(
+            job, f"No peer delivered the torrent metadata in {minutes} minutes"
+        )
         return self.database.update_torrent_download(
             job["id"],
             status="failed",
@@ -702,7 +705,20 @@ class TorrentManager:
         releases = list(by_hash.values())
         now = asyncio.get_running_loop().time()
         existing = self.database.torrent_search_history(manga_id, by_hash)
+        blocked = self.database.failed_release_blocks(
+            release
+            for release in releases
+            if str(release["info_hash"]).casefold() not in existing
+        )
         for release in releases:
+            block = blocked.get(str(release["info_hash"]).casefold())
+            # Automatic grabs skip a blocklisted release; interactive search
+            # still lists it, and grabbing it by hand is the operator's call.
+            release["blocklisted"] = (
+                {"reason": block["reason"], "created_at": block["created_at"]}
+                if block
+                else None
+            )
             self._release_cache[(manga_id, release["provider"], release["id"])] = (
                 now,
                 dict(release),
@@ -1236,8 +1252,14 @@ class TorrentManager:
             status, progress, message = (
                 "failed",
                 1.0,
-                f"SABnzbd: {state.get('fail_message') or 'download failed'}"[:300],
+                redact_secrets(
+                    f"SABnzbd: {state.get('fail_message') or 'download failed'}"
+                )[:300],
             )
+            if job.get("status") != "failed":
+                # Missing articles or a failed unpack stay missing when the
+                # same NZB is fetched again, from this indexer or another.
+                self.database.block_failed_release(job, message)
         else:
             status, progress, message = (
                 "checking",
@@ -1630,6 +1652,14 @@ class TorrentManager:
                 except Exception:  # noqa: BLE001 - maintenance retries it
                     pass
         return updated
+
+    def release_blocklist(self) -> list[dict[str, Any]]:
+        return self.database.list_release_blocklist()
+
+    def unblock_release(self, info_hash: str) -> None:
+        self.service.assert_mutations_allowed()
+        if not self.database.unblock_failed_release(info_hash):
+            raise KeyError(info_hash)
 
     async def retry(self, download_id: int) -> dict[str, Any]:
         self.service.assert_mutations_allowed()

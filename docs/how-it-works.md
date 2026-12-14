@@ -497,6 +497,11 @@ When Tankarr writes ComicInfo, it includes available writer, penciller, inker,
 colorist, letterer, cover artist, editor and translator credits. Volumes and
 comic issues use their own credits when supplied. Manga chapters use series
 credits so a volume cover artist is not attributed to every chapter.
+AniList credits for a translated edition, such as `Translator (English)` or
+`Touch-up Art & Lettering (English)`, become translator, letterer and editor
+credits only when the edition language matches the series language and the
+AniList record names this exact work. They never make the person a series
+author or an interior artist.
 Each name appears once per role. Upgrading does not start a bulk rewrite.
 On the next metadata refresh, Tankarr rewrites a book's CBZ if its generated
 `ComicInfo.xml` changes. For example, a local import may initially list only
@@ -564,6 +569,17 @@ refused if anything changed since the preview.
   failed jobs. It can select another eligible release even if the failure is
   older than the most recent 500 downloads. Removing the job clears that
   history entry.
+- An indexer release whose download failed in a way a retry would not fix is
+  blocklisted: SABnzbd reporting the job failed (missing articles, a failed
+  unpack), or a magnet whose metadata never arrived. Automatic searches skip a
+  blocklisted release even after its job is discarded, and a Usenet entry also
+  covers the same post on another indexer (same normalized title and exact positive size). Torrents
+  match by hash only. Interactive search still lists the release with its
+  **Blocklisted** badge (hover for the reason). You can override the block with
+  an interactive grab. `GET /api/release-blocklist` lists the entries.
+  An accepted **Retry download** or `DELETE /api/release-blocklist/{info_hash}`
+  clears the release, including matching Usenet posts on other indexers.
+  A refused retry keeps the block in place.
 - `downloads_paused`, set through `PUT /api/settings`, holds pending chapter
   downloads across restarts: active chapters finish, local imports continue,
   and setting it back to `false` resumes the queue. The automatic searches have
