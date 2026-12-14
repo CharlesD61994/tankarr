@@ -4714,6 +4714,39 @@ class TankarrService:
         )
         return result
 
+    def chapter_covered_books(self, manga_id: str) -> list[int]:
+        """Book numbers held only as loose chapters: every chapter the exact,
+        confirmed map assigns to the book is on disk, the book itself is not.
+        A chapter the map places in two books makes both ambiguous."""
+
+        from tankarr.chapter_map import canonical_label, chapters_by_volume
+        from tankarr.chapter_mapping import is_volume_release
+
+        manga = self.database.get_manga(manga_id)
+        releases = self.database.list_chapters(manga_id, manga["preferred_language"])
+        by_volume = chapters_by_volume(self.database.chapter_map(manga_id))
+        claims: dict[str, int] = {}
+        for labels in by_volume.values():
+            for label in labels:
+                claims[label] = claims.get(label, 0) + 1
+        owned_chapters: set[str] = set()
+        owned_books: set[str] = set()
+        for release in releases:
+            if not release.get("downloaded"):
+                continue
+            if is_volume_release(release):
+                owned_books.add(canonical_label(release.get("volume")) or "")
+            elif (label := canonical_label(release.get("chapter"))) is not None:
+                owned_chapters.add(label)
+        return sorted(
+            int(volume)
+            for volume, labels in by_volume.items()
+            if volume.isdigit()
+            and volume not in owned_books
+            and labels <= owned_chapters
+            and all(claims[label] == 1 for label in labels)
+        )
+
     def duplicate_chapter_files(self, manga_id: str) -> list[dict[str, Any]]:
         """Downloaded chapter files whose content is also inside an owned volume."""
 
@@ -4884,6 +4917,77 @@ class TankarrService:
         )
         return result
 
+    def _bookmark_into_covering_book(
+        self, manga: dict[str, Any], chapters: list[dict[str, Any]]
+    ) -> tuple[str, dict[str, tuple[int, int]]] | None:
+        """Where a bookmark in a retiring chapter file lands in its book.
+
+        The bookmarked page is looked up among the book's pages; when it is
+        not found (a credits page), the bookmark goes to the first page the
+        chapter shares with the book, or the book's first page.
+        """
+
+        from tankarr import content_alignment as content
+
+        bookmark = self.database.reader_bookmark(str(manga["id"]))
+        source = next(
+            (
+                item
+                for item in chapters
+                if bookmark and str(item["id"]) == str(bookmark["chapter_id"])
+            ),
+            None,
+        )
+        if bookmark is None or source is None:
+            return None
+        volume = canonical_number(source["duplicate_of_volume"])
+        book = next(
+            (
+                release
+                for release in self.database.list_chapters(
+                    str(manga["id"]), manga["preferred_language"]
+                )
+                if release.get("downloaded")
+                and release.get("library_path")
+                and str(release.get("release_unit") or "chapter") == "volume"
+                and canonical_number(release.get("volume")) == volume
+            ),
+            None,
+        )
+        if book is None:
+            return None
+        page = int(bookmark["page_index"])
+        target = 0
+        try:
+            root = self._library_root()
+            chapter_pages = content.page_signatures(
+                self._recorded_library_path(str(source["library_path"]), root)
+            )
+            book_pages = content.page_signatures(
+                self._recorded_library_path(str(book["library_path"]), root)
+            )
+        except (OSError, UnsafeLibraryPath, ValueError):
+            chapter_pages, book_pages = [], []
+        if book_pages and 0 <= page < len(chapter_pages):
+            nearest = min(
+                range(len(book_pages)),
+                key=lambda index: content._distance(
+                    book_pages[index], chapter_pages[page]
+                ),
+            )
+            alignment = content.align(chapter_pages, book_pages)
+            if (
+                content._distance(book_pages[nearest], chapter_pages[page])
+                <= content.MATCH_BITS
+            ):
+                target = nearest
+            elif alignment.first_index is not None:
+                target = alignment.first_index
+        # reset_chapter_files places the bookmark at offset + page.
+        return str(book["id"]), {
+            str(source["id"]): (target - page, max(len(chapter_pages), page + 1))
+        }
+
     def _delete_duplicate_chapter_files_locked(
         self,
         manga_id: str,
@@ -4936,6 +5040,10 @@ class TankarrService:
             }
         paths = self._library_paths_for_chapters(manga, chapters)
         self._assert_library_paths_not_shared(manga_id, set(current), paths)
+        if assembled_bookmark_target is None:
+            assembled_bookmark_target = self._bookmark_into_covering_book(
+                manga, chapters
+            )
         quarantine = self._stage_library_files(
             paths, disposition="retain" if recycle else "delete"
         )
