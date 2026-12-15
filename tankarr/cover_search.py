@@ -626,6 +626,14 @@ class Catalogue:
                         ],
                         row.get("conflict", False),
                     )
+                    # An ISBN lookup can add a cover URL to an identical notice.
+                    # Keep both images for comparison, but require the same edition.
+                    if (
+                        code
+                        and row["isbn"] == code
+                        and any(k[:-2] == key[:-2] and k[-1] == key[-1] for k in seen)
+                    ):
+                        row["confirmed_lookup"] = True
                     if key in seen:
                         if code and row["isbn"] == code:
                             seen[key]["confirmed_lookup"] = True
@@ -688,13 +696,6 @@ class Catalogue:
         remaining = 64 * 1024**2
         for row in rows:
             url = row.pop("url")
-            if (
-                not url
-                and row["provider"] == "Open Library"
-                and row["verified"]
-                and row.get("confirmed_lookup")
-            ):
-                url = f"https://covers.openlibrary.org/b/isbn/{row['isbn']}-L.jpg?default=false"
             if not url or budget <= 0 or remaining < 20 * 1024**2:
                 continue
             budget -= 1

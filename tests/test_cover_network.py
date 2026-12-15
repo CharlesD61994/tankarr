@@ -171,3 +171,32 @@ async def test_forbidden_redirect_or_error_at_second_hop(status, monkeypatch, tm
         with pytest.raises(ValueError, match="cooling"):
             await Catalogue(database=db).fetch(url)
     assert calls == ["covers.openlibrary.org", "archive.org"]
+
+
+@pytest.mark.asyncio
+async def test_no_extra_images_in_metadata_only_mode(monkeypatch):
+    cat = Catalogue()
+
+    async def records(provider, title, vol, code):
+        yield dict(
+            title="Naruto Vol. 1",
+            date="2003",
+            publisher="VIZ Media",
+            language="eng",
+            isbn=ISBN,
+            url="",
+        )
+
+    async def fetch(*args):
+        pytest.fail("A metadata-only request must not fetch an image")
+
+    monkeypatch.setattr(cat, "records", records)
+    monkeypatch.setattr(cat, "fetch", fetch)
+    rows, _ = await cat.search(
+        ["Naruto"],
+        "1",
+        Edition(publisher="VIZ Media"),
+        {},
+        Options(providers=["Open Library"]),
+    )
+    assert rows[0]["verified"] and not rows[0]["digest"]
