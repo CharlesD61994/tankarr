@@ -189,6 +189,19 @@ def compatible_dates(*dates):
     return None not in keys and all(max(keys, key=len).startswith(key) for key in keys)
 
 
+def minor_date_difference(*dates):
+    """A bounded day-level discrepancy, never a different year or month."""
+    keys = {date_key(value) for value in dates if value}
+    if None in keys:
+        return False
+    exact = sorted(key for key in keys if len(key) == 10)
+    if len(exact) < 2 or exact[0][:7] != exact[-1][:7]:
+        return False
+    if not all(exact[0].startswith(key) for key in keys if len(key) < 10):
+        return False
+    return (datetime.fromisoformat(exact[-1]) - datetime.fromisoformat(exact[0])).days <= 14
+
+
 # Remove only a recognised edition label. Leave unknown text in place so that
 # ranges, box sets, novels and spin-offs cannot collapse into a standard title.
 LABELS = {
@@ -229,7 +242,13 @@ def describes(row, titles, volume, edition, book):
         and (actual == expected if expected else actual in PUBLISHERS.values())
         and (not book.get("publisher") or publisher(book["publisher"]) == actual)
         and isbn13(row["isbn"])
-        and compatible_dates(book.get("release_date"), row["date"])
+        and (
+            compatible_dates(book.get("release_date"), row["date"])
+            or (
+                (not book.get("isbn") or isbn13(book["isbn"]) == row["isbn"])
+                and minor_date_difference(book.get("release_date"), row["date"])
+            )
+        )
         and not row.get("conflict")
     )
 
@@ -252,6 +271,7 @@ def validate_editions(rows, titles, volume, edition, book):
     for row in rows:
         row.update(verified=False, sources=[])
         row.pop("verification_error", None)
+        row.pop("verification_warning", None)
         if describes(row, titles, volume, edition, book):
             candidates.append(row)
         elif matches_identity(row, titles, volume, edition):
@@ -273,10 +293,14 @@ def validate_editions(rows, titles, volume, edition, book):
     if len({publisher(r["publisher"]) for r in same}) != 1:
         explain(candidates, "Catalogue publishers disagree")
         return
-    if not compatible_dates(*(r["date"] for r in same)):
+    dates = [book.get("release_date"), *(r["date"] for r in same)]
+    sources = sorted({r["provider"] for r in same})
+    date_warning = not compatible_dates(*dates)
+    if date_warning and not (
+        minor_date_difference(*dates) and (book.get("isbn") or len(sources) >= 2)
+    ):
         explain(candidates, "Catalogue publication dates disagree")
         return
-    sources = sorted({r["provider"] for r in same})
     if (
         not book.get("isbn")
         and len(sources) < 2
@@ -292,6 +316,11 @@ def validate_editions(rows, titles, volume, edition, book):
             row["verification_error"] = "ISBN differs from reference edition"
     for row in same:
         row.update(verified=True, sources=sources)
+        if date_warning:
+            row["verification_warning"] = (
+                "Minor publication date discrepancy (same month, up to 14 days); "
+                "ISBN and edition identity agree"
+            )
 
 def blockers(row):
     return set(row["defects"]) & {
@@ -368,7 +397,7 @@ def open_edition(b, requested=""):
             or (
                 label
                 and label not in norm(title)
-                and label not in ("first edition", "1st edition")
+                and label not in ("first edition", "1st edition", "1 edition")
             )
         ),
         url=f"https://covers.openlibrary.org/b/id/{covers[0]}-L.jpg?default=false"

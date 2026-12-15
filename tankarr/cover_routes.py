@@ -20,6 +20,7 @@ from tankarr.cover_search import (
     Edition,
     Options,
     best,
+    date_key,
     inspect_image,
     isbn13,
     publisher,
@@ -172,8 +173,17 @@ class Covers:
                         "publisher": publisher(proof["publisher"]),
                         "sources": proof["sources"],
                         "title": proof["title"],
-                        "date": max(
-                            (r["date"] for r in rows if r["verified"]), key=len
+                        # Do not promote a disputed day to the reference date.
+                        "date": (
+                            next(
+                                date_key(r["date"])[:7]
+                                for r in rows
+                                if r["verified"] and len(date_key(r["date"]) or "") == 10
+                            )
+                            if proof.get("verification_warning")
+                            else max(
+                                (r["date"] for r in rows if r["verified"]), key=len
+                            )
                         ),
                     }
                 ),

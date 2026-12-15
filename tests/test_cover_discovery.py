@@ -347,10 +347,66 @@ async def test_throttle_and_redirect_are_not_followed(monkeypatch):
 def test_conflicting_same_isbn_dates_are_explained():
     rows = records()
     rows[0]["date"] = "2025-05-06"
-    rows[1]["date"] = "May 16, 2025"
+    rows[1]["date"] = "May 26, 2025"
     validate_editions(rows, ["Example"], "12", Edition(), {})
     assert all(not r["verified"] for r in rows)
     assert all(
         r["verification_error"] == "Catalogue publication dates disagree"
         for r in rows
     )
+
+
+@pytest.mark.parametrize("book", [{}, {"isbn": "9781569319000", "release_date": "2003-08-16"}])
+def test_naruto_minor_date_discrepancy_is_advisory(book):
+    rows = [
+        dict(title="Naruto, Vol. 1", publisher="VIZ Media LLC", isbn="9781569319000",
+             language="en", date="2003-08-16", provider="Google Books"),
+        dict(title="Naruto, Vol. 1", publisher="VIZ Media LLC", isbn="9781569319000",
+             language="eng", date="August 6, 2003", provider="Open Library"),
+    ]
+    validate_editions(rows, ["Naruto"], "1", Edition(publisher="VIZ Media"), book)
+    assert all(r["verified"] and r.get("verification_warning") for r in rows)
+    assert all(not r.get("verification_error") for r in rows)
+
+
+@pytest.mark.parametrize("change", [
+    {"date": "2003-09-01"},
+    {"date": "2004-08-06"},
+    {"date": "2003-08-31"},
+    {"date": "unparseable"},
+    {"language": "ja"},
+    {"publisher": "Other"},
+    {"title": "Naruto Omnibus Vol. 1"},
+    {"conflict": True},
+    {"isbn": "9781569319017"},
+])
+def test_minor_date_policy_does_not_override_edition_conflicts(change):
+    rows = [
+        dict(title="Naruto, Vol. 1", publisher="VIZ Media LLC", isbn="9781569319000",
+             language="en", date="2003-08-16", provider="Google Books"),
+        dict(title="Naruto, Vol. 1", publisher="VIZ Media LLC", isbn="9781569319000",
+             language="eng", date="August 6, 2003", provider="Open Library"),
+    ]
+    rows[1].update(change)
+    validate_editions(rows, ["Naruto"], "1", Edition(publisher="VIZ Media"), {})
+    assert not any(r["verified"] for r in rows)
+
+
+def test_date_span_includes_reference_date():
+    rows = records()
+    rows[0]["date"] = "2025-05-06"
+    rows[1]["date"] = "2025-05-20"
+    validate_editions(rows, ["Example"], "12", Edition(), {
+        "isbn": ISBN, "release_date": "2025-05-27"
+    })
+    assert not any(r["verified"] for r in rows)
+
+
+def test_open_library_first_edition_label():
+    from tankarr.cover_search import open_edition
+
+    data = dict(title="Naruto, Vol. 1", edition_name="1 edition",
+                isbn_13=["9781569319000"], publishers=["VIZ Media LLC"],
+                languages=[{"key": "/languages/eng"}])
+    assert not open_edition(data, "9781569319000")["conflict"]
+    assert open_edition({**data, "edition_name": "Deluxe"}, "9781569319000")["conflict"]

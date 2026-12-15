@@ -135,3 +135,20 @@ it("prioritizes image results and expands metadata-only notices", async () => {
   expect(screen.queryByText("Metadata record")).toBeNull();
   expect(screen.getByText("Image record")).toBeTruthy();
 });
+
+
+it("shows an advisory date discrepancy without removing verified status", async () => {
+  vi.mocked(request)
+    .mockResolvedValueOnce({ status: "separate", isbn: "" })
+    .mockResolvedValueOnce({
+      errors: [],
+      rows: [{ title: "Naruto Vol. 1", provider: "Google Books", digest: "",
+        verified: true, relevant: true, volume: "1",
+        verification_warning: "Minor publication date discrepancy" }],
+    });
+  render(<BookCovers id="example" volume="1" />);
+  await screen.findByText("separate");
+  fireEvent.click(screen.getByText("Search and choose cover"));
+  expect(await screen.findByText("Minor publication date discrepancy")).toBeTruthy();
+  expect(screen.queryByText("Select")).toBeNull();
+});
