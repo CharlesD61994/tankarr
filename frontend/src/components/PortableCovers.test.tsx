@@ -89,3 +89,26 @@ it("allows revoking an approval without selecting a new image", async () => {
     expect.objectContaining({ body: expect.stringContaining('"action":"unapprove"') }),
   );
 });
+
+
+it("hides excluded catalogue records by default and never offers them for selection", async () => {
+  vi.mocked(request)
+    .mockResolvedValueOnce({ status: "separate", isbn: "" })
+    .mockResolvedValueOnce({
+      errors: [],
+      rows: [
+        { title: "Naruto Vol. 2", relevant: true, provider: "Open Library", digest: "fixture", width: 333, height: 500, size: 50000, quality: "below minimum", defects: [], volume: "2" },
+        { title: "Boruto Vol. 2", relevant: false, provider: "Open Library", digest: "", volume: "2", isbn: "9781421595849", image_error: "Excluded" },
+      ],
+    });
+  render(<BookCovers id="example" volume="2" />);
+  await screen.findByText("separate");
+  fireEvent.click(screen.getByText("Search and choose cover"));
+  await screen.findByText("Naruto Vol. 2");
+  expect(screen.queryByText("Boruto Vol. 2")).toBeNull();
+  fireEvent.click(screen.getByText("Show excluded catalogue records (1)"));
+  expect(screen.getByText("Boruto Vol. 2")).toBeTruthy();
+  expect(screen.getAllByText("Select")).toHaveLength(1);
+  fireEvent.click(screen.getByText("Hide covers below minimum resolution"));
+  expect(screen.queryByText("Naruto Vol. 2")).toBeNull();
+});

@@ -311,3 +311,50 @@ def test_legacy_archive_only_as_redirect(url):
 def test_reject_unsafe_legacy_archive(url):
     with pytest.raises(ValueError):
         origin(url, redirected=True)
+
+
+@pytest.mark.asyncio
+async def test_wrong_series_volume_language_and_edition_skip_image_requests(monkeypatch):
+    cat = Catalogue()
+    calls = []
+    image = picture(902, 1300)
+    correct = dict(
+        title="Naruto Vol. 2",
+        date="2003",
+        publisher="VIZ Media",
+        language="en",
+        isbn="9781591161783",
+        url="correct",
+    )
+
+    async def records(provider, title, volume, isbn):
+        yield {
+            **correct,
+            "title": "Boruto Naruto Next Generations Vol. 2",
+            "url": "boruto",
+        }
+        yield {**correct, "title": "Naruto Itachi's Story Vol. 2", "url": "novel"}
+        yield {**correct, "title": "Naruto Vol. 3", "url": "wrong-volume"}
+        yield {**correct, "title": "Naruto 3-in-1 Vol. 2", "url": "omnibus"}
+        yield {**correct, "language": "ja", "url": "japanese"}
+        yield correct
+
+    async def fetch(url):
+        calls.append(url)
+        return image
+
+    monkeypatch.setattr(cat, "records", records)
+    monkeypatch.setattr(cat, "fetch", fetch)
+    rows, _ = await cat.search(
+        ["Naruto"],
+        "2",
+        Edition(publisher="VIZ Media"),
+        {},
+        Options(providers=["Open Library"]),
+    )
+    # Contradictory ISBN metadata still blocks automatic verification, but the
+    # matching title remains first for manual review and only its image is fetched.
+    assert calls == ["correct"]
+    assert rows[0]["title"] == "Naruto Vol. 2" and rows[0]["relevant"]
+    assert not rows[0]["verified"]
+    assert all(not r["relevant"] and not r["digest"] for r in rows[1:])

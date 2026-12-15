@@ -198,7 +198,7 @@ LABELS = {
 }
 
 
-def describes(row, titles, volume, edition, book):
+def matches_identity(row, titles, volume, edition):
     title = norm(row["title"])
     row["kind"] = "standard"
     for kind, pattern in LABELS.items():
@@ -209,17 +209,24 @@ def describes(row, titles, volume, edition, book):
             break
     m = re.fullmatch(r"(.+?) (?:vol|volume) 0*([0-9]+)", title)
     row["volume"] = m[2] if m else "?"
-    expected = publisher(edition.publisher or book.get("publisher"))
-    actual = publisher(row["publisher"])
     return bool(
         m
         and m[1] in {norm(t) for t in titles if t}
         and m[2] == str(volume)
         and row["language"] in ("en", "eng")
+        and row["kind"] == edition.kind
+    )
+
+
+def describes(row, titles, volume, edition, book):
+    identity = matches_identity(row, titles, volume, edition)
+    expected = publisher(edition.publisher or book.get("publisher"))
+    actual = publisher(row["publisher"])
+    return bool(
+        identity
         and actual
         and (actual == expected if expected else actual in PUBLISHERS.values())
         and (not book.get("publisher") or publisher(book["publisher"]) == actual)
-        and row["kind"] == edition.kind
         and isbn13(row["isbn"])
         and compatible_dates(book.get("release_date"), row["date"])
         and not row.get("conflict")
@@ -730,11 +737,23 @@ class Catalogue:
                     ):
                         await collect(provider, titles[0], code)
         validate_editions(rows, titles, volume, edition, book)
-        rows.sort(key=lambda r: (not r["verified"], providers.index(r["provider"])))
+        for row in rows:
+            row["relevant"] = matches_identity(row, titles, volume, edition)
+        rows.sort(
+            key=lambda r: (
+                not r["verified"],
+                not r["relevant"],
+                not describes(r, titles, volume, edition, book),
+                providers.index(r["provider"]),
+            )
+        )
         budget = 6
         remaining = 64 * 1024**2
         for row in rows:
             url = row.pop("url")
+            if not row["relevant"]:
+                row["image_error"] = "Excluded: series, volume, language or edition mismatch"
+                continue
             if not url or budget <= 0 or remaining < 20 * 1024**2:
                 continue
             budget -= 1
@@ -761,6 +780,8 @@ class Catalogue:
         rows.sort(
             key=lambda r: (
                 r["verified"],
+                r["relevant"],
+                describes(r, titles, volume, edition, book),
                 bool(r["digest"]),
                 not blockers(r),
                 r["level"],

@@ -14,6 +14,7 @@ type Candidate = {
   kind: string;
   volume: string;
   verified: boolean;
+  relevant?: boolean;
   width: number;
   height: number;
   format: string;
@@ -70,12 +71,23 @@ export function BookCovers({
   refresh?: () => void;
 }) {
   const [rows, setRows] = useState<Candidate[]>([]);
+  const [showExcluded, setShowExcluded] = useState(false);
+  const [betterOnly, setBetterOnly] = useState(false);
+  const [minimumOnly, setMinimumOnly] = useState(false);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [isbn, setIsbn] = useState("");
   const [state, setState] = useState<CoverState>();
   const proof = state?.discovery;
   const image = state?.embedded;
+  const excludedCount = rows.filter((r) => r.relevant === false).length;
+  const first = state?.first;
+  const visible = rows.filter((r) => {
+    if (r.relevant === false) return showExcluded;
+    if (minimumOnly && (!r.digest || r.quality === "below minimum")) return false;
+    if (betterOnly && first && (!r.digest || r.width < first.width || r.height < first.height || (r.width === first.width && r.height === first.height))) return false;
+    return true;
+  });
   useEffect(() => {
     let active = true;
     void call<CoverState>(id, "state", { volume })
@@ -172,7 +184,14 @@ export function BookCovers({
         Restore recovers the original pages and keeps the separate poster.
       </small>
       <p role="status">{busy ? "Working…" : status}</p>
-      {rows.map((r, i) => {
+      {rows.length > 0 && <div className="portable-covers">
+        <p>{visible.length} of {rows.length} catalogue results shown.</p>
+        <label><input type="checkbox" checked={minimumOnly} onChange={(e) => setMinimumOnly(e.target.checked)} /> Hide covers below minimum resolution</label>
+        {first && <label><input type="checkbox" checked={betterOnly} onChange={(e) => setBetterOnly(e.target.checked)} /> Higher resolution than existing cover only</label>}
+        {excludedCount > 0 && <label><input type="checkbox" checked={showExcluded} onChange={(e) => setShowExcluded(e.target.checked)} /> Show excluded catalogue records ({excludedCount})</label>}
+        {!visible.length && <p className="muted small">No matching results with these filters.</p>}
+      </div>}
+      {visible.map((r, i) => {
         const src = serverUrl("/api/covers/preview/" + r.digest);
         return (
           <div className="artwork-upload-row" key={i}>
@@ -190,20 +209,20 @@ export function BookCovers({
                 r.isbn,
                 r.date,
                 r.kind,
-                r.verified ? "ISBN match" : "Manual review",
+                r.relevant === false ? "Excluded — identity mismatch" : r.verified ? "ISBN match" : "Manual review",
               ]
                 .filter(Boolean)
                 .join(" · ")}
               <br />
               {r.digest ? <>{r.width} × {r.height} · {r.format} · {r.size.toLocaleString()} B
                 · {r.quality} {r.defects.join(", ")}</> : r.image_error ?? "Metadata only"}
-              {!r.verified && r.isbn && (
+              {r.relevant !== false && !r.verified && r.isbn && (
                 <button className="btn" type="button" onClick={() => setIsbn(r.isbn)}>
                   Copy ISBN to reference
                 </button>
               )}
             </div>
-            {r.digest && <button
+            {r.relevant !== false && r.digest && <button
               className="btn"
               type="button"
               onClick={() => void run("select", r.digest)}
