@@ -113,3 +113,60 @@ def build_comic_info(manga: dict, chapter: dict, page_count: int) -> bytes:
     tree = ET.ElementTree(root)
     ET.indent(tree, space="  ")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def cover_comic_info(
+    original: bytes,
+    page_count: int,
+    *,
+    first_is_cover: bool,
+    image_size: int,
+    dimensions: tuple[int, int],
+    refreshed: bytes | None = None,
+) -> tuple[bytes, bool]:
+    """Preserve page annotations and private metadata when installing a front cover."""
+
+    if b"<!DOCTYPE" in original.replace(b"\0", b"").upper():
+        raise ValueError("Unexpected ComicInfo document type")
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+    root = ET.fromstring(original, parser=parser)
+    if root.tag != "ComicInfo" or len(root.findall("Pages")) > 1:
+        raise ValueError("Invalid ComicInfo document")
+    if refreshed is not None:
+        # A normal metadata refresh can still update Tankarr's fields. An
+        # explicit cover save only changes page information.
+        for field in ET.fromstring(refreshed):
+            existing = root.find(field.tag)
+            if existing is None:
+                root.append(field)
+            elif field.tag not in {"Notes", "ScanInformation"}:
+                existing.text = field.text
+    pages = root.find("Pages")
+    if pages is None:
+        pages = ET.SubElement(root, "Pages")
+    indexed: dict[int, ET.Element] = {}
+    for page in pages.findall("Page"):
+        index = int(page.get("Image", "-1"))
+        if index < 0 or index >= page_count or index in indexed:
+            raise ValueError("Invalid ComicInfo page index")
+        indexed[index] = page
+    front = indexed.get(0)
+    if front is not None and "frontcover" in front.get("Type", "").lower().split(","):
+        first_is_cover = True
+    if not first_is_cover:
+        for index, page in indexed.items():
+            page.set("Image", str(index + 1))
+        front = None
+    if front is None:
+        front = ET.Element("Page", Image="0")
+        pages.insert(0, front)
+    front.set("Type", "FrontCover")
+    front.set("ImageSize", str(image_size))
+    front.set("ImageWidth", str(dimensions[0]))
+    front.set("ImageHeight", str(dimensions[1]))
+    count = root.find("PageCount")
+    if count is None:
+        count = ET.SubElement(root, "PageCount")
+    count.text = str(page_count + int(not first_is_cover))
+    ET.indent(root, space="  ")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True), first_is_cover
