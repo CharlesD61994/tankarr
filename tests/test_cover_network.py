@@ -14,9 +14,9 @@ MIRROR = ARCHIVE.replace("archive.org/download", "ia801234.us.archive.org/11/ite
 @pytest.mark.asyncio
 async def test_naruto_fallback(monkeypatch):
     calls = []
-    cat = Catalogue()
     image = picture(902, 1300)
     monkeypatch.setenv("TANKARR_GOOGLE_BOOKS_API_KEY", "local-secret")
+    cat = Catalogue()
     monkeypatch.setattr("tankarr.cover_search.watermark_warning", lambda _: None)
 
     def respond(request):

@@ -396,7 +396,8 @@ def describe_error(exc):
 
 
 class Catalogue:
-    def __init__(self):
+    def __init__(self, api_key=None):
+        self.api_key = api_key or os.getenv("TANKARR_GOOGLE_BOOKS_API_KEY")
         self.cache = OrderedDict()
         self.search_lock = asyncio.Lock()
         self.lock = asyncio.Lock()
@@ -428,12 +429,8 @@ class Catalogue:
                 await asyncio.sleep(max(0, self.next_request - now))
                 self.next_request = time.monotonic() + 1.1
                 headers = {}
-                if host == "www.googleapis.com" and os.getenv(
-                    "TANKARR_GOOGLE_BOOKS_API_KEY"
-                ):
-                    headers["X-Goog-Api-Key"] = os.environ[
-                        "TANKARR_GOOGLE_BOOKS_API_KEY"
-                    ]
+                if host == "www.googleapis.com" and self.api_key:
+                    headers["X-Goog-Api-Key"] = self.api_key
                 async with client.stream(
                     "GET", url, params=params, headers=headers
                 ) as res:

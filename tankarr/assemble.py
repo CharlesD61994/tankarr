@@ -253,7 +253,9 @@ class BookAssembler:
             for groups in alternatives:
                 files = []
                 for candidates in groups:
-                    item, failures = self._select_file(candidates, root)
+                    item, failures = self._select_file(
+                        candidates, root, confirmed=bool(extended)
+                    )
                     errors.extend(failures)
                     if item is None:
                         break
@@ -307,6 +309,18 @@ class BookAssembler:
         notes = f"Assembled from chapters {', '.join(required)}; sources: {', '.join(sources)}"
         provenance = {
             "version": 2 if extended else 1,
+            **(
+                {
+                    "definition_sha256": hashlib.sha256(
+                        json.dumps(
+                            next(r for r in extended if r["volume"] == label),
+                            sort_keys=True,
+                        ).encode()
+                    ).hexdigest()
+                }
+                if extended
+                else {}
+            ),
             "chapter_ids": chapter_ids,
             "chapters": required,
             "volume": label,
@@ -398,7 +412,7 @@ class BookAssembler:
                 alternatives.append([sources[source][part] for part in parts])
         return alternatives
 
-    def _select_file(self, candidates, root):
+    def _select_file(self, candidates, root, *, confirmed=False):
         errors = []
         for release in sorted(
             candidates,
@@ -412,8 +426,14 @@ class BookAssembler:
         ):
             if (
                 not release.get("downloaded")
-                or is_volume_release(release)
-                or str(release.get("numbering_status") or "mapped") != "mapped"
+                or (
+                    is_volume_release(release)
+                    and (not confirmed or release.get("release_unit") != "chapter")
+                )
+                or (
+                    not confirmed
+                    and str(release.get("numbering_status") or "mapped") != "mapped"
+                )
             ):
                 continue
             try:

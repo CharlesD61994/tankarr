@@ -17,6 +17,10 @@ def assembly_provenance(value: object) -> dict[str, Any] | None:
             return None
     if not isinstance(value, dict) or value.get("version") not in (1, 2):
         return None
+    if value["version"] == 2 and not re.fullmatch(
+        r"[0-9a-f]{64}", str(value.get("definition_sha256") or "")
+    ):
+        return None
     identifiers = value.get("chapter_ids")
     chapters = value.get("chapters")
     volume = canonical_label(value.get("volume"))
@@ -52,6 +56,11 @@ def assembly_provenance(value: object) -> dict[str, Any] | None:
         return None
     return {
         "version": value["version"],
+        **(
+            {"definition_sha256": value["definition_sha256"]}
+            if value["version"] == 2
+            else {}
+        ),
         "chapter_ids": list(identifiers),
         "chapters": [canonical_label(item) or item for item in chapters],
         "volume": volume,

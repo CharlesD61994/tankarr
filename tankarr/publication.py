@@ -96,7 +96,9 @@ class Publication:
         self.service = service
         self.db = service.database
         self.batch = batch
-        self.root = os.getenv("TANKARR_PUBLICATION_DIR", "")
+        self.root = service.settings.publication_dir or os.getenv(
+            "TANKARR_PUBLICATION_DIR", ""
+        )
         self.active = bool(self.db.get_setting(ACTIVE))
         self.status = ""
         self.last_scan = 0

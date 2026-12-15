@@ -44,7 +44,9 @@ class Covers:
         self.service = service
         self.meta = metadata
         self.db = metadata.database
-        self.catalogue = Catalogue()
+        self.catalogue = Catalogue(
+            getattr(service.settings, "google_books_api_key", None)
+        )
         self.queue = asyncio.Lock()
         self.jobs = {}
         self.previews = OrderedDict()

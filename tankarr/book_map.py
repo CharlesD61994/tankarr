@@ -21,6 +21,9 @@ def compile_map(rows, known):
     books = {}
     assigned = set()
     excluded = set()
+    editions = {r["edition"] for r in rows if r.get("edition")}
+    if len(editions) > 1:
+        raise ValueError("Do not mix book editions in one map")
     explicit_ids = set()
     for row in rows:
         excluded.update(
@@ -89,6 +92,12 @@ def freeze(rows, known):
         if ordered:
             row["first_chapter"] = next(iter(ordered))
             row["last_chapter"] = next(reversed(ordered))
+        if raw.get("chapters") is None and ordered:
+            extras = {
+                label(s["id"] if isinstance(s, dict) else s)
+                for s in raw.get("preliminary", []) + raw.get("special", [])
+            }
+            row["chapters"] = [key for key in ordered if key not in extras]
         row["resolved"] = ordered
         row["reason"] = book["reason"]
         result.append(row)
@@ -145,6 +154,11 @@ def resolve(rows, releases):
                         "Release assigned twice"
                     )
                 used[rid] = volume
+            if any(
+                (r.get("numbering_status") or "mapped") != "mapped"
+                for r in found.values()
+            ) and not spec.get("release_id"):
+                info["reason"] = f"Ambiguous chapter {key}. Specify release_id"
             if not found and not info["reason"]:
                 info["reason"] = f"Unrecognized chapter {key}"
             info["groups"][key] = list(found.values())

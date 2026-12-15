@@ -601,3 +601,8 @@ Internal settings and service addresses that rarely need changing.
 Optional runtime secret `TANKARR_GOOGLE_BOOKS_API_KEY` is sent only to Google Books via the X-Goog-Api-Key header. Restrict it to Books API. Leave empty to use public quotas.
 
 Set `TANKARR_PUBLICATION_DIR` to an existing empty writable mount outside the three managed roots. Preview and activate in General settings. Leave empty for historical single-tree operation.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `TANKARR_GOOGLE_BOOKS_API_KEY` | *unset* | Optional runtime-only Google Books key. |
+| `TANKARR_PUBLICATION_DIR` | *unset* | Empty, dedicated reader mount. Requires explicit activation. |
