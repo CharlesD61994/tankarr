@@ -11,7 +11,7 @@ from collections import OrderedDict
 
 from fastapi import HTTPException, Response
 
-from tankarr.archive import count_archive_pages, sha256
+from tankarr.archive import count_archive_pages, replace_comic_info, sha256
 from tankarr.assemble import BookAssembler
 from tankarr.comicinfo import build_comic_info
 from tankarr.cover_journal import CoverJournal
@@ -26,7 +26,7 @@ from tankarr.cover_search import (
     publisher,
 )
 from tankarr.existing_cover import assess_reference, compatible, existing
-from tankarr.portable import edit, original_page, owned, save_original
+from tankarr.portable import XML, edit, original_page, owned, parse, save_original
 
 logger = logging.getLogger(__name__)
 RETRYABLE = (
@@ -382,6 +382,80 @@ class Covers:
         )
         return "Manual review required"
 
+    def edition_repair(self, mid, vol, chapter, first):
+        proof = self.discovery(mid, vol)
+        canonical = ((self.db.get_series_metadata(mid) or {}).get("data") or {}).get("publisher")
+        metadata = first.get("metadata", {})
+        if (
+            chapter["provider"] != "assembled" or chapter["language"] != "en"
+            or not canonical or not metadata.get("Publisher") or metadata.get("GTIN")
+            or publisher(metadata["Publisher"]) != publisher(canonical)
+            or metadata.get("Number") != vol
+            or metadata.get("LanguageISO") not in ("en", "eng")
+            or not isbn13(proof.get("isbn"))
+            or len(set(proof.get("sources", []))) < 2
+            or not proof.get("publisher")
+            or publisher(proof["publisher"]) == publisher(canonical)
+            or self.reference(mid, vol).get("isbn") != proof["isbn"]
+        ):
+            return {}
+        titles = [self.db.get_manga(mid)["title"], self.profile(mid).english_title]
+        from tankarr.cover_search import norm
+
+        if norm(metadata.get("Series")) not in {norm(t) for t in titles if t}:
+            return {}
+        record = self.record(mid, vol)
+        if record.get("isbn") and record["isbn"] != proof["isbn"]:
+            return {}
+        return {"isbn": proof["isbn"], "publisher": proof["publisher"],
+                "original_publisher": metadata["Publisher"], "sources": proof["sources"]}
+
+    def repair_edition(self, mid, vol, digest):
+        """Explicit user attestation of the CONTENT edition, not cover approval."""
+        from xml.etree import ElementTree as ET
+
+        chapter, path = self.book(mid, vol)
+        first = existing(path, self.options())
+        proof = self.edition_repair(mid, vol, chapter, first)
+        if not proof or not digest or first.get("digest") != digest:
+            raise ValueError("Edition repair unavailable. Search the volume again.")
+        if path.is_symlink() or sha256(path) != chapter["library_sha256"]:
+            raise ValueError("Archive differs from ledger")
+        with zipfile.ZipFile(path) as archive:
+            root = parse(archive.read(XML))
+        for field, value in (("Publisher", proof["publisher"]), ("GTIN", proof["isbn"])):
+            nodes = root.findall(field)
+            if len(nodes) > 1:
+                raise ValueError("Invalid ComicInfo")
+            node = nodes[0] if nodes else ET.SubElement(root, field)
+            node.text = value
+        notes = root.find("Notes")
+        if notes is None:
+            notes = ET.SubElement(root, "Notes")
+        marker = ("Series catalogue publisher: " + proof["original_publisher"]
+                  + " (work-level metadata); English content edition manually confirmed by user.")
+        notes.text = "\n".join(filter(None, (notes.text, marker)))
+        record = self.meta._volume_metadata_record(mid, vol) or {}
+        data = dict(record.get("data") or {})
+        data.update(publisher=proof["publisher"], isbn=proof["isbn"],
+                    content_edition_confirmation=proof,
+                    cover_profile=self.profile(mid).model_dump(),
+                    cover_edition=proof["sources"])
+        def commit(new_digest):
+            self.db.mark_chapter_downloaded(chapter["id"], path, new_digest)
+            self.db.save_volume_metadata(
+                mid, vol, data,
+                artwork_path=record.get("artwork_path"),
+                artwork_sha256=record.get("artwork_sha256"),
+                artwork_media_type=record.get("artwork_media_type"),
+            )
+            self.db.delete_setting(f"covers.check.{mid}.{vol}")
+        replace_comic_info(
+            path, ET.tostring(root, encoding="utf-8", xml_declaration=True),
+            journal=CoverJournal(self.db, chapter), commit=commit, journal_all=True,
+        )
+        return "English edition metadata corrected — manually confirmed"
+
     async def apply(self, mid, vol, action, digest=None, *, notify=True):
         options = self.options()
         manga = self.db.get_manga(mid)
@@ -484,6 +558,8 @@ class Covers:
                 )
             elif action == "embed":
                 content = await asyncio.to_thread(self.original, mid, vol)
+            elif action == "repair_edition":
+                return await asyncio.to_thread(self.repair_edition, mid, vol, digest)
             elif action == "approve":
                 return await asyncio.to_thread(self.keep, mid, vol, None, digest)
             elif action == "unapprove":
@@ -804,6 +880,7 @@ class Covers:
             status=status,
             first=first,
             ready=ready,
+            edition_repair=self.edition_repair(mid, vol, chapter, first),
             check=check,
         )
 
@@ -962,6 +1039,7 @@ def register_covers(app, service, metadata, validate):
                 "First original page already contains this cover",
                 "Missing ledger or unresolved cover transaction",
                 "Missing original artwork",
+                "Edition repair unavailable. Search the volume again.",
             }:
                 raise HTTPException(409, reason) from exc
             raise HTTPException(

@@ -40,6 +40,7 @@ type Config = {
 };
 type CoverState = {
   ready?: boolean;
+  edition_repair?: {isbn?: string; publisher?: string; original_publisher?: string};
   check?: {time?: number; errors?: string[]; comparison?: {
     status: string; reasons: string[]; replacement_available?: boolean;
     comparisons: {provider: string; aspect_difference_pct: number; hash_distance: number; rgb_rms: number; reference_width: number; reference_height: number; normalized_hash_distance?: number; normalized_gray_rms?: number}[];
@@ -186,6 +187,15 @@ export function BookCovers({
           </button>
         ))}
       </div>
+      {state?.edition_repair?.isbn && <div className="portable-covers">
+        <p>CBZ publisher: {state.edition_repair.original_publisher} · Reference edition: {state.edition_repair.publisher} · ISBN {state.edition_repair.isbn}</p>
+        <p className="muted small">Only confirm if you have independently checked that the actual book contents correspond to this English edition. A matching cover alone is not proof.</p>
+        <button type="button" className="btn" onClick={() => {
+          if (window.confirm("I confirm the actual book contents correspond to this English edition. Update publisher and ISBN only, preserving all pages?")) {
+            void run("repair_edition", state.first?.digest);
+          }
+        }}>Confirm English content edition and correct CBZ metadata</button>
+      </div>}
       <small>
         {!state?.ready && "Select or upload an original before embedding. "}
         Restore recovers the original pages and keeps the separate poster.

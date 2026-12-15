@@ -91,6 +91,7 @@ def replace_comic_info(
     allow_missing: bool = False,
     journal=None,
     commit=None,
+    journal_all: bool = False,
 ) -> dict[str, Any]:
     """Atomically replace ComicInfo.xml while preserving every page payload."""
 
@@ -150,11 +151,11 @@ def replace_comic_info(
             if portable:
                 target.writestr("ComicInfo.xml", comic_info)
         after = validate_cbz(partial)
-        if portable:
+        if portable or journal_all:
             shutil.copymode(path, partial)
         with partial.open("rb") as handle:
             os.fsync(handle.fileno())
-        if portable and journal:
+        if (portable or journal_all) and journal:
             journal.publish(path, partial, after["sha256"], commit)
             return {**after, "changed": True, "committed": True}
         os.replace(partial, path)

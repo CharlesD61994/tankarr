@@ -832,3 +832,44 @@ def test_work_level_publisher_is_advisory_only_for_known_assembly(book):
     report, match = assess_reference(*args)
     assert report["metadata_conflict"] and match is None
     assert sha256(book) == before
+
+
+@pytest.mark.asyncio
+async def test_confirmed_edition_repair_preserves_pages_and_updates_ledger(complete_book, monkeypatch):
+    db, service, assembler, _ = complete_book
+    mid = "manga-1"
+    result = await assembler.assemble(mid, "12", assembler.preview(mid, "12")["confirmation_snapshot"])
+    path = Path(result["path"])
+    with zipfile.ZipFile(path) as z:
+        items = [(i.filename, z.read(i)) for i in z.infolist()]
+    with zipfile.ZipFile(path, "w") as z:
+        for name, payload in items:
+            if name == "ComicInfo.xml":
+                payload = (b"<ComicInfo><Series>Example</Series><Number>12</Number>"
+                           b"<LanguageISO>en</LanguageISO><Publisher>Original Press</Publisher>"
+                           b"<Notes>Source provenance</Notes></ComicInfo>")
+            elif name.lower().endswith((".jpg", ".png", ".webp")):
+                payload = picture()
+            z.writestr(name, payload)
+    db.mark_chapter_downloaded(result["chapter"]["id"], path, sha256(path))
+    covers = Covers(service, MetadataService(service.settings, db, None, {}, []))
+    proof = dict(isbn=ISBN, publisher="Example Press", original_publisher="Original Press",
+                 sources=["Google Books", "Open Library"])
+    monkeypatch.setattr(covers, "edition_repair", lambda *args: proof)
+    with zipfile.ZipFile(path) as z:
+        before = [(name, z.read(name)) for name in z.namelist() if name != "ComicInfo.xml"]
+    first = covers.state(mid, "12")["first"]
+    with pytest.raises(ValueError, match="Edition repair unavailable"):
+        covers.repair_edition(mid, "12", "wrong digest")
+    status = await covers.apply(mid, "12", "repair_edition", first["digest"])
+    assert status == "English edition metadata corrected — manually confirmed"
+    with zipfile.ZipFile(path) as z:
+        assert [(name, z.read(name)) for name in z.namelist() if name != "ComicInfo.xml"] == before
+        root = ET.fromstring(z.read("ComicInfo.xml"))
+    assert root.findtext("Publisher") == "Example Press"
+    assert root.findtext("GTIN") == ISBN
+    assert "Source provenance" in root.findtext("Notes")
+    assert "Original Press" in root.findtext("Notes")
+    assert db.get_chapter(result["chapter"]["id"])["library_sha256"] == sha256(path)
+    assert covers.record(mid, "12")["content_edition_confirmation"] == proof
+    assert not covers.state(mid, "12")["embedded"].get("verified")

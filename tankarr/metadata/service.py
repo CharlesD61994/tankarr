@@ -2523,7 +2523,10 @@ class MetadataService:
             }
             previous = previous_by_volume.get(key)
             previous_data = (previous or {}).get("data") or {}
-            if previous_data.get("cover_edition") and not matched:
+            if previous_data.get("content_edition_confirmation"):
+                for field in ("content_edition_confirmation", "cover_edition", "cover_profile", "isbn", "publisher"):
+                    volume_data[field] = previous_data.get(field)
+            elif previous_data.get("cover_edition") and not matched:
                 for field in ("cover_edition", "cover_profile", "isbn", "publisher"):
                     volume_data[field] = previous_data.get(field)
             artwork = await self._select_volume_artwork(

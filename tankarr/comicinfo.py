@@ -126,6 +126,14 @@ def build_comic_info(manga: dict, chapter: dict, page_count: int) -> bytes:
     if assembled_english and series_publisher and series_publisher != publisher:
         note = f"Series catalogue publisher: {series_publisher} (work-level metadata)"
         notes = "\n".join(filter(None, (notes, note)))
+    confirmation = book_metadata.get("content_edition_confirmation")
+    if assembled_english and confirmation:
+        original = confirmation.get("original_publisher")
+        marker = (
+            f"Series catalogue publisher: {original} (work-level metadata); "
+            "English content edition manually confirmed by user."
+        )
+        notes = "\n".join(filter(None, (notes, marker)))
     add("Notes", notes)
     add(
         "ScanInformation",
