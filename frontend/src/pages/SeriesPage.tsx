@@ -791,7 +791,7 @@ export default function SeriesPage({ id }: { id: string }) {
 
       <PublicationControls key={`publication:${manga.id}`} id={manga.id} ended={publication.key === "ended"} refresh={() => void load(true)} />
       {assembly !== null && <AssemblyReview key={`review:${manga.id}:${assembly}`} id={manga.id} volume={assembly} close={() => setAssembly(null)} refresh={() => void load(true)} />}
-      <SeriesCovers key={`covers:${manga.id}`} id={manga.id} choose={(volume) => setVolumeCover({ volume })} refresh={() => void load(true)} />
+      <SeriesCovers key={`covers:${manga.id}`} id={manga.id} dialogOpen={!!volumeCover} choose={(volume) => setVolumeCover({ volume })} refresh={() => void load(true)} />
 
       <div className="toolbar">
         <div className="toolbar-group">

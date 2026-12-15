@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { request } from "../api";
-import { BookCovers } from "./PortableCovers";
+import { BookCovers, SeriesCovers } from "./PortableCovers";
 
 vi.mock("../api", () => ({ request: vi.fn() }));
 afterEach(cleanup);
@@ -47,4 +47,45 @@ it("shows independent evidence and never offers a metadata-only result as an ima
   expect(screen.queryByText("Select")).toBeNull();
   fireEvent.click(screen.getByText("Copy ISBN to reference"));
   expect(screen.getByDisplayValue("9780306406157")).toBeTruthy();
+});
+
+
+it("keeps approved volumes accessible in the series panel", async () => {
+  const choose = vi.fn();
+  vi.mocked(request).mockResolvedValue({
+    volumes: {
+      "1": { verified: true, approved: true, width: 1066, height: 1600 },
+      "2": { verified: false, retry: false },
+    },
+    options: { providers: [], minimum: [800, 1200], recommended: [1200, 1800], preferred: [1600, 2400] },
+    edition: { english_title: "", publisher: "", kind: "standard" },
+    history: [], running: false,
+  });
+  render(<SeriesCovers id="example" choose={choose} refresh={() => {}} />);
+  // Opening details is simulated explicitly because jsdom does not lay out details.
+  const details = screen.getByText("Official volume covers · English").closest("details")!;
+  details.open = true;
+  fireEvent(details, new Event("toggle"));
+  await screen.findByText("Approved and verified covers (1)");
+  fireEvent.click(screen.getByText(/Vol\. 1 · Manually approved/));
+  expect(choose).toHaveBeenCalledWith("1");
+  expect(screen.getByText(/Vol\. 2 · Not checked/)).toBeTruthy();
+});
+
+it("allows revoking an approval without selecting a new image", async () => {
+  vi.mocked(request)
+    .mockResolvedValueOnce({
+      status: "Existing cover manually approved", isbn: "",
+      first: { digest: "current", defects: [], width: 1066, height: 1600 },
+      embedded: { digest: "current", approved: true },
+    })
+    .mockResolvedValueOnce({ status: "Manual review required" })
+    .mockResolvedValueOnce({ status: "Manual review required", isbn: "" });
+  render(<BookCovers id="example" volume="1" />);
+  fireEvent.click(await screen.findByText("Revoke manual approval"));
+  await screen.findByText("Manual review required");
+  expect(vi.mocked(request)).toHaveBeenCalledWith(
+    "/api/manga/example/covers",
+    expect.objectContaining({ body: expect.stringContaining('"action":"unapprove"') }),
+  );
 });

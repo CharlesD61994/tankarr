@@ -42,10 +42,10 @@ type CoverState = {
   status: string;
   isbn: string;
   discovery?: { isbn?: string; sources?: string[]; publisher?: string };
-  embedded?: Partial<Candidate>;
+  embedded?: Partial<Candidate> & { approved?: boolean };
 };
 type Panel = {
-  volumes: Record<string, { verified: boolean; last?: string; retry: boolean }>;
+  volumes: Record<string, { verified: boolean; approved?: boolean; width?: number; height?: number; last?: string; retry: boolean }>;
   options: Config;
   edition: { english_title: string; publisher: string; kind: string };
   history: { total: number; results: Record<string, string> }[];
@@ -130,7 +130,7 @@ export function BookCovers({
       {state?.check?.time && <small>Last search {new Date(state.check.time * 1000).toLocaleString()} · {state.check.errors?.join(" · ")}</small>}
       {image?.digest && (
         <p>Embedded in CBZ · {image.provider} · {image.width} × {image.height}
-          {image.isbn && ` · ISBN ${image.isbn}`} · {image.verified ? "Edition verified" : "Manual choice"}
+          {image.isbn && ` · ISBN ${image.isbn}`} · {image.approved ? "Manually approved" : image.verified ? "Edition verified" : "Manual choice"}
         </p>
       )}
       {proof?.isbn && <p>Discovered ISBN {proof.isbn} · {proof.publisher} · {proof.sources?.join(" + ")}</p>}
@@ -153,6 +153,7 @@ export function BookCovers({
           search: "Search and choose cover",
           embed: "Embed cover in CBZ",
           approve: "Keep and approve existing cover",
+          ...(image?.approved ? { unapprove: "Revoke manual approval" } : {}),
           restore: "Restore original cover",
         }).map(([key, label]) => (
           <button
@@ -160,7 +161,7 @@ export function BookCovers({
             type="button"
             className="btn"
             disabled={(key === "embed" && !state?.ready) || (key === "approve" && !state?.first?.digest) || (key === "restore" && !state?.first?.managed)}
-            onClick={() => void run(key, key === "approve" ? state?.first?.digest : undefined)}
+            onClick={() => void run(key, key === "approve" || key === "unapprove" ? state?.first?.digest : undefined)}
           >
             {label}
           </button>
@@ -216,10 +217,11 @@ export function BookCovers({
   );
 }
 
-export function SeriesCovers({ id, choose, refresh }: {
+export function SeriesCovers({ id, choose, refresh, dialogOpen = false }: {
   id: string;
   choose: (volume: string) => void;
   refresh: () => void;
+  dialogOpen?: boolean;
 }) {
   const [dirty, setDirty] = useState(false);
   const [panel, setPanel] = useState<Panel>();
@@ -247,8 +249,13 @@ export function SeriesCovers({ id, choose, refresh }: {
     const timer = setTimeout(() => void run("status"), 3000);
     return () => clearTimeout(timer);
   }, [panel, id, running]);
+  useEffect(() => {
+    if (!dialogOpen && panel && !dirty) void run("status");
+  }, [dialogOpen, id]);
   const o = panel?.options;
-  const missing = Object.entries(panel?.volumes ?? {}).filter(([, info]) => !info.verified);
+  const volumes = Object.entries(panel?.volumes ?? {}).sort(([a], [b]) => Number(a) - Number(b));
+  const missing = volumes.filter(([, info]) => !info.verified);
+  const approved = volumes.filter(([, info]) => info.verified);
   function change(values: Partial<Config>) {
     if (panel) setPanel({ ...panel, options: { ...panel.options, ...values } });
   }
@@ -273,6 +280,19 @@ export function SeriesCovers({ id, choose, refresh }: {
               ))}
             </div>
           </details>
+          <details>
+            <summary>Approved and verified covers ({approved.length})</summary>
+            <div className="chip-row">
+              {approved.map(([vol, info]) => (
+                <button type="button" className="btn btn-small" key={vol} onClick={() => choose(vol)}>
+                  Vol. {vol} · {info.approved ? "Manually approved" : "Verified"}
+                  {info.width && info.height ? ` · ${info.width} × ${info.height}` : ""}
+                </button>
+              ))}
+              {!approved.length && <p className="muted small">No approved or verified covers yet.</p>}
+            </div>
+          </details>
+          <button type="button" className="btn btn-small" disabled={dirty || running} onClick={() => void run("status")}>Refresh cover status</button>
           <fieldset disabled={running} onChange={() => setDirty(true)}>
           <legend>Reference edition for this series</legend>
           <p className="muted small">Use both catalogues for cross-checks. For single-catalogue discovery, specify the English publisher.</p>

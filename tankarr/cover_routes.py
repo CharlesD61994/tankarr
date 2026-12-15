@@ -349,6 +349,29 @@ class Covers:
         )
         return status
 
+    def revoke_approval(self, mid, vol, digest):
+        """Remove only an explicit first-page approval; never rewrite the archive."""
+        chapter, path = self.book(mid, vol)
+        key = "covers.embedded." + chapter["id"]
+        evidence = json.loads(self.db.get_setting(key) or "{}")
+        first = existing(path, self.options())
+        if (
+            not evidence.get("approved")
+            or evidence.get("verified")
+            or not first
+            or not digest
+            or first["digest"] != digest
+            or evidence.get("digest") != digest
+            or evidence.get("archive") != chapter["library_sha256"]
+            or sha256(path) != chapter["library_sha256"]
+        ):
+            raise ValueError("No current manual approval. Refresh the cover first.")
+        self.db.apply_setting_changes(
+            {f"covers.last.{mid}.{vol}": "Manual review required"},
+            delete_keys=[key, f"covers.retry.{mid}.{vol}"],
+        )
+        return "Manual review required"
+
     async def apply(self, mid, vol, action, digest=None, *, notify=True):
         options = self.options()
         manga = self.db.get_manga(mid)
@@ -409,6 +432,8 @@ class Covers:
                 content = await asyncio.to_thread(self.original, mid, vol)
             elif action == "approve":
                 return await asyncio.to_thread(self.keep, mid, vol, None, digest)
+            elif action == "unapprove":
+                return await asyncio.to_thread(self.revoke_approval, mid, vol, digest)
             elif action == "restore":
                 content = None
             else:
@@ -549,11 +574,14 @@ class Covers:
             embedded = json.loads(
                 self.db.get_setting("covers.embedded." + chapter["id"]) or "{}"
             )
+            current = embedded.get("archive") == chapter["library_sha256"]
             result[vol] = {
                 "verified": bool(
-                    (embedded.get("verified") or embedded.get("approved"))
-                    and embedded.get("archive") == chapter["library_sha256"]
+                    (embedded.get("verified") or embedded.get("approved")) and current
                 ),
+                "approved": bool(embedded.get("approved") and current),
+                "width": embedded.get("width") if current else None,
+                "height": embedded.get("height") if current else None,
                 "last": self.db.get_setting(f"covers.last.{mid}.{vol}"),
                 "retry": bool(self.db.get_setting(f"covers.retry.{mid}.{vol}")),
             }

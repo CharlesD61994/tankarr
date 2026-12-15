@@ -591,6 +591,17 @@ async def test_approve_first_page_without_rewriting(complete_book):
     assert not covers.state(mid, "12")["embedded"]["verified"]
     assert await covers.apply(mid, "12", "auto") == "protected"
     assert sha256(path) == digest
+    state = covers.state(mid, "12")
+    with pytest.raises(ValueError, match="Refresh"):
+        await covers.apply(mid, "12", "unapprove", "stale")
+    assert covers.summary(mid)["12"]["approved"]
+    assert (
+        await covers.apply(mid, "12", "unapprove", state["first"]["digest"])
+        == "Manual review required"
+    )
+    assert not covers.summary(mid)["12"]["verified"]
+    assert not covers.state(mid, "12")["embedded"]
+    assert sha256(path) == digest
 
 
 @pytest.mark.parametrize(
