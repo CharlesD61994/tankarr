@@ -21,6 +21,70 @@ from tankarr.cover_search import Options, inspect_image
 
 MARK = b"Tankarr:front:v1:"
 XML = "ComicInfo.xml"
+ORIGINAL = "Tankarr.original-page"
+
+
+def original_page(archive, cover):
+    if not cover or b"|" not in cover.comment:
+        return None
+    data = json.loads(cover.comment.split(b"|", 1)[1])
+    if not isinstance(data, dict) or "_first" not in data:
+        return None
+    name = data["_first"]
+    if (
+        not isinstance(name, str)
+        or Path(name).name != name
+        or "\\" in name
+        or Path(name).suffix.lower() not in IMAGE_SUFFIXES
+        or name in archive.namelist()
+        or ORIGINAL not in archive.namelist()
+    ):
+        raise ValueError("Invalid cover signature")
+    item = archive.getinfo(ORIGINAL)
+    if item.file_size > 20 * 1024**2 or hashlib.sha256(
+        archive.read(item)
+    ).hexdigest() != data.get("_sha"):
+        raise ValueError("Invalid cover signature")
+    return item
+
+
+def replace_xml(data, count, displaced, restore):
+    root = parse(data)
+    pages = root.find("Pages")
+    if pages is None:
+        pages = ET.SubElement(root, "Pages")
+    seen = set()
+    first = None
+    for page in pages.findall("Page"):
+        index = int(page.attrib["Image"])
+        if (
+            index in seen
+            or not 0 <= index < count
+            or (index and "FrontCover" in page.get("Type", ""))
+        ):
+            raise ValueError("Invalid page index")
+        seen.add(index)
+        if index == 0:
+            first = page
+    if restore:
+        if first is None:
+            raise ValueError("Invalid page index")
+        pages.remove(first)
+        if displaced["_attrs"]:
+            pages.insert(0, ET.Element("Page", json.loads(displaced["_attrs"])))
+    else:
+        if "_attrs" not in displaced:
+            displaced["_attrs"] = json.dumps(first.attrib) if first is not None else ""
+        if first is not None:
+            pages.remove(first)
+        pages.insert(0, ET.Element("Page", Image="0", Type="FrontCover"))
+    if not len(pages):
+        root.remove(pages)
+    total = root.find("PageCount")
+    if total is None:
+        total = ET.SubElement(root, "PageCount")
+    total.text = str(count)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
 def owned(archive):
@@ -125,6 +189,7 @@ def edit(
     fallback=None,
     *,
     edition_verified=False,
+    replace_first=False,
     journal=None,
 ):
     if path.is_symlink() or not expected or sha256(path) != expected:
@@ -149,7 +214,33 @@ def edit(
                 for i in items
                 if Path(i.filename).suffix.lower() in IMAGE_SUFFIXES
             ]
-            if not images:
+            original = original_page(src, previous)
+            displaced = {}
+            if replace_first:
+                if (
+                    previous
+                    or not content
+                    or not images
+                    or any(n.casefold() == ORIGINAL.casefold() for n in names)
+                ):
+                    raise ValueError("Invalid cover signature")
+                name = images[0]
+                if (
+                    name != min(images, key=str.casefold)
+                    or Path(name).name != name
+                    or "\\" in name
+                    or src.getinfo(name).file_size > 20 * 1024**2
+                ):
+                    raise ValueError("Cannot safely sort cover first")
+                original = src.getinfo(name)
+                displaced = {
+                    "_first": name,
+                    "_sha": hashlib.sha256(src.read(original)).hexdigest(),
+                }
+                images.remove(name)
+            if original:
+                items.remove(original)
+            if not images and not original:
                 raise ValueError("No original pages")
             if XML in names:
                 if src.getinfo(XML).file_size > MAX_COMIC_INFO_BYTES:
@@ -167,15 +258,22 @@ def edit(
                 data = fallback(len(images))
             else:
                 raise ValueError("Missing metadata")
-            displaced = {}
             if previous and b"|" in previous.comment:
                 displaced = json.loads(previous.comment.split(b"|", 1)[1])
                 if not isinstance(displaced, dict) or not all(
                     isinstance(v, str) for v in displaced.values()
                 ):
                     raise ValueError("Invalid original page types")
-            xml = adjust(
-                data, len(images), previous is not None, content is not None, displaced
+            xml = (
+                replace_xml(data, len(images) + 1, displaced, content is None)
+                if original
+                else adjust(
+                    data,
+                    len(images),
+                    previous is not None,
+                    content is not None,
+                    displaced,
+                )
             )
             with zipfile.ZipFile(temp, "x") as dst:
                 dst.comment = src.comment
@@ -185,13 +283,14 @@ def edit(
                         info["format"]
                     ]
                     cover = zipfile.ZipInfo("000000." + suffix)
-                    if cover.filename >= min(n.casefold() for n in images) or any(
-                        Path(n).stem.strip("0") == "" for n in images
-                    ):
-                        raise ValueError("Cannot safely sort cover first")
-                    first = min(images, key=str.casefold)
                     if (
-                        src.getinfo(first).file_size == len(content)
+                        images and cover.filename >= min(n.casefold() for n in images)
+                    ) or any(Path(n).stem.strip("0") == "" for n in images):
+                        raise ValueError("Cannot safely sort cover first")
+                    first = min(images, key=str.casefold, default=None)
+                    if (
+                        first
+                        and src.getinfo(first).file_size == len(content)
                         and src.read(first) == content
                     ):
                         raise ValueError(
@@ -203,6 +302,10 @@ def edit(
                         if len(cover.comment) > 65535:
                             raise ValueError("Too many page types")
                     dst.writestr(cover, content)
+                if original:
+                    dst.writestr(
+                        ORIGINAL if content else displaced["_first"], src.read(original)
+                    )
                 for i in items:
                     with (
                         src.open(i) as reader,
@@ -213,6 +316,7 @@ def edit(
         digest = validate_cbz(temp)["sha256"]
         with zipfile.ZipFile(temp) as check:
             parse(check.read(XML))
+            original_page(check, owned(check))
             if bool(owned(check)) != (content is not None):
                 raise ValueError("Invalid cover")
         shutil.copymode(path, temp)

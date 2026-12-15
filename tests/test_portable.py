@@ -534,3 +534,60 @@ def test_numeric_zero_page_collision(book):
     with pytest.raises(ValueError, match="sort cover"):
         edit(book, picture(), before, lambda _: None)
     assert sha256(book) == before
+
+
+def test_replace_first_and_restore_without_duplicate(book):
+    from tankarr.existing_cover import existing
+
+    first = picture(500, 750)
+    better = picture()
+    with zipfile.ZipFile(book, "w") as z:
+        z.writestr("0001.jpg", first)
+        z.writestr("0002.jpg", b"story")
+        z.writestr(
+            "ComicInfo.xml",
+            '<ComicInfo><Pages><Page Image="0" Type="FrontCover" Bookmark="first"/></Pages></ComicInfo>',
+        )
+    fingerprint = TankarrService._local_cbz_content_sha256(book)
+    assert existing(book, Options(), first)["exact"]
+    edit(book, better, sha256(book), lambda _: None, replace_first=True)
+    assert fingerprint == TankarrService._local_cbz_content_sha256(book)
+    with zipfile.ZipFile(book) as z:
+        assert z.read(owned(z)) == better
+        assert len([n for n in z.namelist() if n.endswith(".jpg")]) == 2
+        assert ET.fromstring(z.read("ComicInfo.xml")).findtext("PageCount") == "2"
+    edit(book, None, sha256(book), lambda _: None)
+    with zipfile.ZipFile(book) as z:
+        assert z.read("0001.jpg") == first and z.read("0002.jpg") == b"story"
+        assert b'Bookmark="first"' in z.read("ComicInfo.xml")
+
+
+@pytest.mark.asyncio
+async def test_approve_first_page_without_rewriting(complete_book):
+    db, service, assembler, _ = complete_book
+    mid = "manga-1"
+    result = await assembler.assemble(
+        mid, "12", assembler.preview(mid, "12")["confirmation_snapshot"]
+    )
+    path = Path(result["path"])
+    with zipfile.ZipFile(path) as z:
+        items = [(i.filename, z.read(i)) for i in z.infolist()]
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in items:
+            z.writestr(name, picture() if name != "ComicInfo.xml" else data)
+    digest = sha256(path)
+    db.mark_chapter_downloaded(result["chapter"]["id"], path, digest)
+    meta = MetadataService(service.settings, db, None, {}, [])
+    covers = Covers(service, meta)
+    state = covers.state(mid, "12")
+    assert not state["ready"]
+    assert (
+        await covers.apply(mid, "12", "approve", state["first"]["digest"])
+        == "Existing cover manually approved"
+    )
+    db.close()
+    covers = Covers(service, meta)
+    assert covers.summary(mid)["12"]["verified"]
+    assert not covers.state(mid, "12")["embedded"]["verified"]
+    assert await covers.apply(mid, "12", "auto") == "protected"
+    assert sha256(path) == digest

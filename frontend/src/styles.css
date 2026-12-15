@@ -5171,3 +5171,15 @@ select.input option {
   .portable-covers .artwork-upload-row { display: grid; grid-template-columns: 90px minmax(0, 1fr); }
   .portable-covers .artwork-upload-row > .btn { grid-column: 1 / -1; }
 }
+
+.portable-covers .cover-resolution {
+  display: grid;
+  grid-template-columns: 1.5fr repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+}
+.portable-covers .cover-resolution input[type=number] { width: 100%; }
+.portable-covers label:has(input[type=checkbox]) { flex-wrap: nowrap; }
+.portable-covers label input[type=checkbox] { flex: none; margin: 0; }
+.portable-covers { overflow-wrap: anywhere; }

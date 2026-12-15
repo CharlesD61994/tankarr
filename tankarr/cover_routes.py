@@ -11,7 +11,7 @@ from collections import OrderedDict
 
 from fastapi import HTTPException, Response
 
-from tankarr.archive import count_archive_pages
+from tankarr.archive import count_archive_pages, sha256
 from tankarr.assemble import BookAssembler
 from tankarr.comicinfo import build_comic_info
 from tankarr.cover_journal import CoverJournal
@@ -24,7 +24,8 @@ from tankarr.cover_search import (
     isbn13,
     publisher,
 )
-from tankarr.portable import edit, owned, save_original
+from tankarr.existing_cover import compatible, existing
+from tankarr.portable import edit, original_page, owned, save_original
 
 logger = logging.getLogger(__name__)
 RETRYABLE = (
@@ -33,6 +34,7 @@ RETRYABLE = (
     "provider unavailable",
     "failed",
     "image unavailable",
+    "Low-resolution cover",
 )
 REVIEW = "review edition or quality"
 
@@ -115,6 +117,14 @@ class Covers:
         )
 
     def protected(self, manga, vol):
+        chapter, _ = self.book(manga["id"], vol)
+        evidence = json.loads(
+            self.db.get_setting("covers.embedded." + chapter["id"]) or "{}"
+        )
+        if evidence.get("archive") == chapter["library_sha256"] and (
+            evidence.get("approved") or evidence.get("verified")
+        ):
+            return True
         record = self.meta._volume_metadata_record(manga["id"], vol) or {}
         data = record.get("data") or {}
         if data.get("artwork_selection_mode") == "manual" or data.get(
@@ -187,13 +197,23 @@ class Covers:
             raise ValueError("Unsafe path")
         return chapter, path
 
-    def change(self, mid, vol, content, automatic, artwork=None, embed=True):
+    def change(
+        self,
+        mid,
+        vol,
+        content,
+        automatic,
+        artwork=None,
+        embed=True,
+        replace_first=False,
+    ):
         chapter, path = self.book(mid, vol)
         if automatic and chapter["language"] != "en":
             raise ValueError("English books only")
         with zipfile.ZipFile(path) as archive:
             had = bool(owned(archive))
-        delta = int(content is not None) - int(had)
+            swapped = bool(original_page(archive, owned(archive)))
+        delta = 0 if swapped or replace_first else int(content is not None) - int(had)
 
         volume_metadata = dict(self.record(mid, vol))
         if automatic and artwork:
@@ -268,8 +288,63 @@ class Covers:
             ),
             edition_verified=automatic,
             journal=journal,
+            replace_first=replace_first,
         )
         return path
+
+    def original(self, mid, vol):
+        _, _, key = self.meta.artwork_response(mid, vol)
+        if not key or not self.service._valid_sha256(key):
+            raise ValueError("Missing artwork hash")
+        expected = self.record(mid, vol).get("artwork_original_sha256")
+        if expected and not self.service._valid_sha256(expected):
+            raise ValueError("Invalid original digest")
+        # Phase 1 used the poster hash as a filename.
+        original = self.meta.settings.data_dir / "cover-originals" / (expected or key)
+        if (
+            not original.is_file()
+            or original.is_symlink()
+            or original.stat().st_size > 20 * 1024**2
+        ):
+            raise ValueError("Missing original artwork")
+        content = original.read_bytes()
+        if expected and hashlib.sha256(content).hexdigest() != expected:
+            raise ValueError("Original artwork changed")
+        return content
+
+    def keep(self, mid, vol, choice, digest):
+        chapter, path = self.book(mid, vol)
+        image = existing(path, self.options())
+        if (
+            not image
+            or image["digest"] != digest
+            or sha256(path) != chapter["library_sha256"]
+        ):
+            raise ValueError("Archive differs from ledger")
+        evidence = {k: image[k] for k in ("width", "height", "digest")}
+        evidence.update(
+            archive=chapter["library_sha256"],
+            verified=bool(choice),
+            approved=not choice,
+            provider="Existing first page",
+        )
+        if choice:
+            evidence.update(
+                {k: choice.get(k) for k in ("provider", "publisher", "isbn", "sources")}
+            )
+        status = (
+            "Existing cover verified" if choice else "Existing cover manually approved"
+        )
+        if choice and image["width"] > choice["width"]:
+            status = "Existing cover retained — higher quality"
+        self.db.apply_setting_changes(
+            {
+                "covers.embedded." + chapter["id"]: json.dumps(evidence),
+                f"covers.last.{mid}.{vol}": status,
+            },
+            delete_keys=[f"covers.retry.{mid}.{vol}"],
+        )
+        return status
 
     async def apply(self, mid, vol, action, digest=None, *, notify=True):
         options = self.options()
@@ -278,7 +353,8 @@ class Covers:
         choice = self.previews.get((mid, vol, digest), {})
         self.service.assert_mutations_allowed()
         if automatic:
-            initial = self.book(mid, vol)[0]
+            initial, initial_path = self.book(mid, vol)
+            await asyncio.to_thread(existing, initial_path, options)
             if initial["language"] != "en":
                 return "review language"
             if await asyncio.to_thread(self.protected, manga, vol):
@@ -291,6 +367,8 @@ class Covers:
             choice = best(rows)
             if not choice:
                 verified = [r for r in rows if r["verified"]]
+                if any(r["digest"] and not r["level"] for r in verified):
+                    return "Low-resolution cover"
                 if verified and not any(r["level"] for r in verified):
                     return "image unavailable"
                 if rows:
@@ -319,29 +397,45 @@ class Covers:
                     self.meta.artwork.prepare_bytes, content
                 )
             elif action == "embed":
-                _, _, key = self.meta.artwork_response(mid, vol)
-                if not key or not self.service._valid_sha256(key):
-                    raise ValueError("Missing artwork hash")
-                expected = self.record(mid, vol).get("artwork_original_sha256")
-                if expected and not self.service._valid_sha256(expected):
-                    raise ValueError("Invalid original digest")
-                # Phase 1 used the poster hash as a filename.
-                original = (
-                    self.meta.settings.data_dir / "cover-originals" / (expected or key)
-                )
-                if (
-                    not original.is_file()
-                    or original.is_symlink()
-                    or original.stat().st_size > 20 * 1024**2
-                ):
-                    raise ValueError("Missing original artwork")
-                content = await asyncio.to_thread(original.read_bytes)
-                if expected and hashlib.sha256(content).hexdigest() != expected:
-                    raise ValueError("Original artwork changed")
+                content = await asyncio.to_thread(self.original, mid, vol)
+            elif action == "approve":
+                return await asyncio.to_thread(self.keep, mid, vol, None, digest)
             elif action == "restore":
                 content = None
             else:
                 raise ValueError("Unknown action")
+            replace_first = False
+            if content and (options.embed or action == "embed"):
+                chapter, book_path = self.book(mid, vol)
+                first = await asyncio.to_thread(existing, book_path, options, content)
+                if first:
+                    candidate = await asyncio.to_thread(inspect_image, content, options)
+                    smaller = (
+                        candidate["width"] < first["width"]
+                        or candidate["height"] < first["height"]
+                    )
+                    if first["similar"]:
+                        if automatic and not compatible(
+                            first,
+                            choice,
+                            [manga["title"], self.profile(mid).english_title],
+                            vol,
+                        ):
+                            return REVIEW
+                        if first["exact"] or smaller or (automatic and first["level"]):
+                            return await asyncio.to_thread(
+                                self.keep,
+                                mid,
+                                vol,
+                                choice if automatic else None,
+                                first["digest"],
+                            )
+                        replace_first = not first["managed"]
+                    elif automatic:
+                        if smaller:
+                            return "Existing cover retained — higher quality"
+                        if first.get("front"):
+                            return REVIEW
             artwork = None
             if prepared:
                 stored = await asyncio.to_thread(
@@ -395,6 +489,7 @@ class Covers:
                 automatic,
                 artwork,
                 options.embed or action in ("embed", "restore"),
+                replace_first,
             )
         self.db.delete_setting(f"covers.retry.{mid}.{vol}")
         try:
@@ -441,7 +536,7 @@ class Covers:
             )
             result[vol] = {
                 "verified": bool(
-                    embedded.get("verified")
+                    (embedded.get("verified") or embedded.get("approved"))
                     and embedded.get("archive") == chapter["library_sha256"]
                 ),
                 "last": self.db.get_setting(f"covers.last.{mid}.{vol}"),
@@ -558,22 +653,46 @@ class Covers:
         chapter, path = self.book(mid, vol)
         discovery = self.discovery(mid, vol)
         reference = self.db.get_setting(f"covers.isbn.{mid}.{vol}")
-        with zipfile.ZipFile(path) as archive:
-            cover = owned(archive)
-            evidence = json.loads(
-                self.db.get_setting("covers.embedded." + chapter["id"]) or "{}"
+        first = existing(path, self.options())
+        evidence = json.loads(
+            self.db.get_setting("covers.embedded." + chapter["id"]) or "{}"
+        )
+        if (
+            not first
+            or evidence.get("digest") != first["digest"]
+            or (
+                not first["managed"]
+                and evidence.get("archive") != chapter["library_sha256"]
             )
-            if (
-                not cover
-                or evidence.get("digest") != cover.comment.split(b"|")[0][-64:].decode()
-            ):
-                evidence = {}
-            return {
-                "isbn": reference or "",
-                "discovery": discovery if not reference else {},
-                "embedded": evidence,
-                "status": "embedded" if cover else "no embedded Tankarr cover",
-            }
+        ):
+            evidence = {}
+        try:
+            self.original(mid, vol)
+            ready = True
+        except (ValueError, OSError):
+            ready = False
+        status = "Manual review required" if first else "No readable cover found"
+        if first and not first["level"]:
+            status = "Low-resolution cover"
+        if evidence.get("approved"):
+            status = "Existing cover manually approved"
+        elif first.get("managed"):
+            status = (
+                "Official cover embedded"
+                if evidence.get("verified")
+                else "Manual cover embedded"
+            )
+        elif evidence.get("verified"):
+            status = "Existing cover verified"
+        return dict(
+            isbn=reference or "",
+            discovery=discovery if not reference else {},
+            embedded=evidence,
+            status=status,
+            first=first,
+            ready=ready,
+            check=json.loads(self.db.get_setting(f"covers.check.{mid}.{vol}") or "{}"),
+        )
 
 
 def register_covers(app, service, metadata, validate):
@@ -711,8 +830,13 @@ def register_covers(app, service, metadata, validate):
                 409,
                 "Invalid settings, edition or unsupported image. Check the file and resolution limits.",
             ) from exc
-        except (KeyError, TypeError, OSError) as exc:
+        except OSError as exc:
             raise HTTPException(
                 409,
-                "Check edition settings, managed book, archive integrity and cached artwork.",
+                f"Archive or cache I/O failed (errno {exc.errno}). Check storage and permissions.",
+            ) from exc
+        except (KeyError, TypeError) as exc:
+            raise HTTPException(
+                409,
+                "Missing volume or incomplete artwork metadata. Refresh the volume and select an image.",
             ) from exc

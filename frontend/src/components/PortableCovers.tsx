@@ -35,6 +35,9 @@ type Config = {
   preferred: number[];
 };
 type CoverState = {
+  ready?: boolean;
+  check?: {time?: number; errors?: string[]};
+  first?: Candidate & { managed: boolean; front?: string[] };
   status: string;
   isbn: string;
   discovery?: { isbn?: string; sources?: string[]; publisher?: string };
@@ -91,6 +94,7 @@ export function BookCovers({
         status: string;
         rows: Candidate[];
         errors: string[];
+        diagnostics?: string[];
       }>(id, action, { volume, digest, isbn });
       if (action === "search") {
         setRows(result.rows);
@@ -99,11 +103,11 @@ export function BookCovers({
             result.rows.length
               ? "Check edition, watermarks and image quality before selecting."
               : "No covers",
-            ...result.errors.map((p) => p + " unavailable"),
+            ...(result.diagnostics ?? result.errors.map((p) => p + " unavailable")),
           ].join(" · "),
         );
       } else {
-        setStatus(result.status);
+        setStatus([result.status, ...(result.diagnostics ?? [])].join(" · "));
         if (action === "isbn") setRows([]);
         refresh?.();
         void call<CoverState>(id, "state", { volume }).then(setState).catch(() => setState(undefined));
@@ -117,6 +121,10 @@ export function BookCovers({
   return (
     <fieldset disabled={busy} className="portable-covers">
       <legend>English volume cover</legend>
+      {state?.first?.digest && <p>First page · {state.first.width} × {state.first.height} · {state.first.quality} · {state.first.defects.join(", ")}
+        {state.first.front?.length ? " · FrontCover index " + state.first.front.join(", ") : ""}
+      </p>}
+      {state?.check?.time && <small>Last search {new Date(state.check.time * 1000).toLocaleString()} · {state.check.errors?.join(" · ")}</small>}
       {image?.digest && (
         <p>Embedded in CBZ · {image.provider} · {image.width} × {image.height}
           {image.isbn && ` · ISBN ${image.isbn}`} · {image.verified ? "Edition verified" : "Manual choice"}
@@ -141,20 +149,23 @@ export function BookCovers({
           auto: "Find official cover automatically",
           search: "Search and choose cover",
           embed: "Embed cover in CBZ",
+          approve: "Keep and approve existing cover",
           restore: "Restore original cover",
         }).map(([key, label]) => (
           <button
             key={key}
             type="button"
             className="btn"
-            onClick={() => void run(key)}
+            disabled={(key === "embed" && !state?.ready) || (key === "approve" && !state?.first?.digest) || (key === "restore" && !state?.first?.managed)}
+            onClick={() => void run(key, key === "approve" ? state?.first?.digest : undefined)}
           >
             {label}
           </button>
         ))}
       </div>
       <small>
-        Restore removes the added CBZ page and keeps the separate poster.
+        {!state?.ready && "Select or upload an original before embedding. "}
+        Restore recovers the original pages and keeps the separate poster.
       </small>
       <p role="status">{busy ? "Working…" : status}</p>
       {rows.map((r, i) => {
@@ -353,7 +364,7 @@ export function SeriesCovers({ id, choose, refresh }: {
             </select>
           </label>
           {(["minimum", "recommended", "preferred"] as const).map((k) => (
-            <div key={k} className="chip-row">
+            <div key={k} className="cover-resolution">
               {k} (px)
               {o[k].map((n, i) => (
                 <input

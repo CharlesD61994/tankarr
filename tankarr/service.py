@@ -1646,7 +1646,7 @@ class TankarrService:
     @staticmethod
     def _local_cbz_content_sha256(path: Path) -> str:
         digest = hashlib.sha256(LOCAL_CONTENT_FINGERPRINT_VERSION)
-        from tankarr.portable import owned
+        from tankarr.portable import original_page, owned
 
         with zipfile.ZipFile(path) as archive:
             cover = owned(archive)
@@ -1660,6 +1660,9 @@ class TankarrService:
                 ),
                 key=lambda entry: entry.filename.casefold(),
             )
+            original = original_page(archive, cover)
+            if original:
+                entries.insert(0, original)
             if not entries:
                 raise LocalImportConflict(f"Local CBZ has no image pages: {path}")
             for index, entry in enumerate(entries, start=1):
