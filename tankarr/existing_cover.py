@@ -2,11 +2,11 @@
 
 import io
 import zipfile
-from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
 
-from tankarr.archive import IMAGE_SUFFIXES, MAX_COMIC_INFO_BYTES
+from tankarr.archive import MAX_COMIC_INFO_BYTES
+from tankarr.assemble import _image_members
 from tankarr.cover_search import inspect_image, norm, publisher
 from tankarr.portable import XML, owned, parse
 
@@ -16,16 +16,9 @@ def sample(data):
         return im.convert("RGB").resize((48, 64))
 
 
-def existing(path, options, reference=None):
+def existing(path, options, reference=None, *, preview=None):
     with zipfile.ZipFile(path) as archive:
-        pages = sorted(
-            (
-                i
-                for i in archive.infolist()
-                if Path(i.filename).suffix.lower() in IMAGE_SUFFIXES
-            ),
-            key=lambda i: i.filename.casefold(),
-        )
+        pages = _image_members(archive)
         if not pages or pages[0].file_size > 20 * 1024**2:
             raise ValueError("Invalid first page")
         root = None
@@ -38,6 +31,14 @@ def existing(path, options, reference=None):
             image = inspect_image(data, options)
         except (OSError, ValueError, Image.DecompressionBombError):
             return {}
+        if preview is not None:
+            if image["digest"] != preview:
+                raise ValueError("First page changed")
+            with Image.open(io.BytesIO(data)) as im:
+                im.thumbnail((320, 480))
+                out = io.BytesIO()
+                im.convert("RGB").save(out, "JPEG", quality=88)
+                return out.getvalue()
         image["managed"] = bool(owned(archive))
         if root is not None:
             image["front"] = [

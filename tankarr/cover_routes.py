@@ -45,7 +45,7 @@ class Covers:
         self.meta = metadata
         self.db = metadata.database
         self.catalogue = Catalogue(
-            getattr(service.settings, "google_books_api_key", None)
+            getattr(service.settings, "google_books_api_key", None), database=self.db
         )
         self.queue = asyncio.Lock()
         self.jobs = {}
@@ -305,6 +305,7 @@ class Covers:
         original = self.meta.settings.data_dir / "cover-originals" / (expected or key)
         if (
             not original.is_file()
+            or original.parent.is_symlink()
             or original.is_symlink()
             or original.stat().st_size > 20 * 1024**2
         ):
@@ -374,6 +375,12 @@ class Covers:
                 if verified and not any(r["level"] for r in verified):
                     return "image unavailable"
                 if rows:
+                    if not verified and any(
+                        r.get("kind") != self.profile(mid).kind
+                        or r.get("language") not in ("en", "eng")
+                        for r in rows
+                    ):
+                        return "Wrong edition"
                     return REVIEW
                 if any("429" in e for e in self.catalogue.diagnostics):
                     return "rate limited"
@@ -407,7 +414,7 @@ class Covers:
             else:
                 raise ValueError("Unknown action")
             replace_first = False
-            if content and (options.embed or action == "embed"):
+            if content and (automatic or options.embed or action == "embed"):
                 chapter, book_path = self.book(mid, vol)
                 first = await asyncio.to_thread(existing, book_path, options, content)
                 if first:
@@ -707,6 +714,28 @@ def register_covers(app, service, metadata, validate):
     covers = Covers(service, metadata)
     service.covers = covers
 
+    @app.get("/api/manga/{manga_id}/covers/{volume}/first/{digest}")
+    async def first_page(manga_id: str, volume: str, digest: str):
+        try:
+            async with covers.preview_slots:
+                _, path = covers.book(
+                    manga_id, metadata._resolve_volume_key(manga_id, validate(volume))
+                )
+                thumb = await asyncio.to_thread(
+                    existing, path, covers.options(), preview=digest
+                )
+                if not thumb:
+                    raise ValueError("Unreadable first page")
+                return Response(
+                    thumb,
+                    media_type="image/jpeg",
+                    headers={"Cache-Control": "private, no-store"},
+                )
+        except (ValueError, KeyError, OSError, zipfile.BadZipFile) as exc:
+            raise HTTPException(
+                404, "Refresh the book to inspect its first page"
+            ) from exc
+
     @app.get("/api/covers/preview/{digest}")
     async def preview_cover(digest: str):
         try:
@@ -758,7 +787,7 @@ def register_covers(app, service, metadata, validate):
                             v
                             for v in volumes
                             if (summary[v]["last"] or last.get(v))
-                            in (*RETRYABLE, REVIEW)
+                            in (*RETRYABLE, REVIEW, "Wrong edition")
                         ]
                     covers.jobs[mid] = asyncio.create_task(covers.run(mid, volumes))
             if action in ("status", "save", "batch", "retry"):
@@ -783,8 +812,11 @@ def register_covers(app, service, metadata, validate):
                     "status": "Reference ISBN saved" if raw else "Using catalogue ISBN"
                 }
             if action == "state":
-                return await asyncio.to_thread(covers.state, mid, vol)
+                async with covers.preview_slots:
+                    return await asyncio.to_thread(covers.state, mid, vol)
             if action == "search":
+                _, path = covers.book(mid, vol)
+                await asyncio.to_thread(existing, path, covers.options())
                 rows, errors = await covers.search(mid, vol)
                 return dict(
                     rows=rows, errors=errors, diagnostics=covers.catalogue.diagnostics

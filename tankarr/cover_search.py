@@ -311,11 +311,25 @@ def identifiers(values):
     return codes.pop() if len(codes) == 1 else ""
 
 
+def from_isbn10(value):
+    raw = re.sub(r"[- ]", "", str(value)).upper()
+    if not re.fullmatch(r"[0-9]{9}[0-9X]", raw):
+        return ""
+    if sum((10 - i) * (10 if c == "X" else int(c)) for i, c in enumerate(raw)) % 11:
+        return ""
+    prefix = "978" + raw[:9]
+    return prefix + str(
+        -sum((1 + 2 * (i % 2)) * int(c) for i, c in enumerate(prefix)) % 10
+    )
+
+
 def open_edition(b, requested=""):
     covers = b.get("covers") or []
     publishers = b.get("publishers") or []
     languages = b.get("languages") or []
-    code = identifiers(b.get("isbn_13") or [])
+    code = identifiers(
+        [*(b.get("isbn_13") or []), *(from_isbn10(v) for v in b.get("isbn_10") or [])]
+    )
     title = " ".join(filter(None, [b.get("title"), b.get("subtitle")]))
     label = norm(b.get("edition_name"))
     return dict(
@@ -396,7 +410,8 @@ def describe_error(exc):
 
 
 class Catalogue:
-    def __init__(self, api_key=None):
+    def __init__(self, api_key=None, database=None):
+        self.database = database
         self.api_key = api_key or os.getenv("TANKARR_GOOGLE_BOOKS_API_KEY")
         self.cache = OrderedDict()
         self.search_lock = asyncio.Lock()
@@ -421,6 +436,11 @@ class Catalogue:
             for hop in range(5):
                 host = origin(url, redirected=hop > 0)
                 now = time.monotonic()
+                if self.database and host not in self.cooldown:
+                    expiry = float(
+                        self.database.get_setting("covers.quota." + host) or 0
+                    )
+                    self.cooldown[host] = now + max(0, expiry - time.time())
                 remaining = max(self.cooldown.get(h, 0) for h in (host, initial)) - now
                 if remaining > 0:
                     raise ValueError(
@@ -439,6 +459,15 @@ class Catalogue:
                             res.headers.get("Retry-After", "")
                         )
                         self.cooldown[host] = self.cooldown[initial] = until
+                        if self.database:
+                            self.database.apply_setting_changes(
+                                {
+                                    "covers.quota." + name: str(
+                                        time.time() + until - time.monotonic()
+                                    )
+                                    for name in {host, initial}
+                                }
+                            )
                     if (
                         res.is_redirect
                         and initial == "covers.openlibrary.org"

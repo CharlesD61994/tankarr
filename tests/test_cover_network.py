@@ -125,3 +125,49 @@ async def test_independent_lookup_requires_profile_and_matching_second_query(
             Options(providers=["Google Books"]),
         )
         assert rows[0]["verified"] == bool(publisher)
+
+
+def test_legacy_isbn_requires_valid_and_consistent_checksums():
+    from tankarr.cover_search import open_edition
+
+    assert open_edition({"isbn_10": ["1-56931-900-6"]})["isbn"] == ISBN
+    assert not open_edition({"isbn_10": ["1569319005"]})["isbn"]
+    assert not open_edition({"isbn_10": ["1569319006"], "isbn_13": ["9780306406157"]})[
+        "isbn"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [302, 403, 404, 429])
+async def test_forbidden_redirect_or_error_at_second_hop(status, monkeypatch, tmp_path):
+    from tankarr.database import Database
+
+    db = Database(tmp_path / "test.sqlite")
+    db.initialize()
+    calls = []
+    cat = Catalogue(database=db)
+    url = "https://covers.openlibrary.org/b/isbn/" + ISBN + "-L.jpg?default=false"
+
+    def respond(request):
+        calls.append(request.url.host)
+        cat.next_request = 0
+        if len(calls) == 1:
+            return httpx.Response(302, headers={"Location": ARCHIVE})
+        return httpx.Response(
+            status, headers={"Location": "https://127.0.0.1/", "Retry-After": "120"}
+        )
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: client(transport=httpx.MockTransport(respond), **kw),
+    )
+    with pytest.raises(httpx.HTTPStatusError) as err:
+        await cat.fetch(url)
+    assert err.value.response.status_code == status
+    if status == 429:
+        db.close()
+        with pytest.raises(ValueError, match="cooling"):
+            await Catalogue(database=db).fetch(url)
+    assert calls == ["covers.openlibrary.org", "archive.org"]

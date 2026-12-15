@@ -591,3 +591,33 @@ async def test_approve_first_page_without_rewriting(complete_book):
     assert not covers.state(mid, "12")["embedded"]["verified"]
     assert await covers.apply(mid, "12", "auto") == "protected"
     assert sha256(path) == digest
+
+
+@pytest.mark.parametrize(
+    "lang,volume,verified", [("ja", "1", False), ("en", "2", False), ("en", "1", True)]
+)
+def test_recompressed_front_requires_matching_edition(book, lang, volume, verified):
+    from PIL import ImageDraw
+
+    from tankarr.existing_cover import compatible, existing
+
+    image = Image.new("RGB", (1200, 1800), "red")
+    draw = ImageDraw.Draw(image)
+    for i in range(20):
+        draw.ellipse(
+            (i * 28, i * 40, 1200 - i * 28, 1800 - i * 40),
+            fill="black" if i % 2 else "white",
+        )
+    full = io.BytesIO()
+    small = io.BytesIO()
+    image.save(full, "JPEG", quality=95)
+    image.resize((600, 900)).save(small, "JPEG", quality=85)
+    with zipfile.ZipFile(book, "w") as z:
+        z.writestr("1.jpg", small.getvalue())
+        z.writestr(
+            "ComicInfo.xml",
+            f"<ComicInfo><Series>Example</Series><LanguageISO>{lang}</LanguageISO><Number>{volume}</Number><GTIN>{ISBN}</GTIN></ComicInfo>",
+        )
+    current = existing(book, Options(), full.getvalue())
+    assert current["similar"] and not current["exact"] and current["level"] == 0
+    assert compatible(current, row(), ["Example"], "1") == verified
