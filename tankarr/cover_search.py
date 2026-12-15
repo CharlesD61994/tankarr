@@ -427,6 +427,31 @@ def open_edition_variants(b, requested=""):
 PRH = "Penguin Random House"
 PRH_API = "https://api.penguinrandomhouse.com/resources/v2/title/domains/PRH.US/titles/"
 PRH_IMAGES = "https://images.randomhouse.com/cover/m/"
+PRH_PUBLIC_IMAGES = "https://images.penguinrandomhouse.com/cover/m/"
+PRH_PUBLIC_PUBLISHERS = {
+    "Dark Horse Comics", "Kodansha Comics", "Seven Seas Entertainment",
+    "Square Enix Manga & Books",
+}
+
+
+def public_cover_source(code, imprint):
+    """Return fixed distributor routes only for a valid ISBN and known imprint."""
+    code = isbn13(code)
+    if not code:
+        return {}
+    imprint = publisher(imprint)
+    if imprint == "VIZ Media":
+        return {
+            "isbn": code, "publisher": imprint, "provider": "Simon & Schuster",
+            # A potential browser download, not a verified asset or scraper endpoint.
+            "url": f"https://d28hgpri8am2if.cloudfront.net/book_images/cvr{code}_{code}_hr.jpg",
+        }
+    if imprint in PRH_PUBLIC_PUBLISHERS:
+        return {
+            "isbn": code, "publisher": imprint, "provider": "PRH public image",
+            "url": f"https://prhcomics.com/book/?isbn={code}",
+        }
+    return {}
 
 
 def prh_record(data, code):
@@ -483,6 +508,7 @@ def origin(url, *, redirected=False):
         "www.googleapis.com": r"/books/v1/volumes",
         "api.penguinrandomhouse.com": r"/resources/v2/title/domains/PRH\.US/titles/97[89][0-9]{10}",
         "images.randomhouse.com": r"/cover/m/97[89][0-9]{10}",
+        "images.penguinrandomhouse.com": r"/cover/m/97[89][0-9]{10}",
         "books.google.com": r"/(?:books/content|books|image)",
         "books.googleusercontent.com": r"/(?:books/content|books|image|content)",
         "covers.openlibrary.org": r"/b/(?:id|isbn)/[0-9]+-L\.jpg",
@@ -613,7 +639,9 @@ class Catalogue:
                 remaining = max(self.cooldown.get(h, 0) for h in (host, initial)) - now
                 if remaining > 0:
                     raise ValueError(
-                        f"Provider cooling down (HTTP 429, {int(remaining) + 1}s)"
+                        f"Provider cooling down ({int(remaining) + 1}s)"
+                        if initial == "images.penguinrandomhouse.com"
+                        else f"Provider cooling down (HTTP 429, {int(remaining) + 1}s)"
                     )
                 await asyncio.sleep(max(0, self.next_request - now))
                 self.next_request = time.monotonic() + 1.1
@@ -623,9 +651,13 @@ class Catalogue:
                 async with client.stream(
                     "GET", url, params=params, headers=headers
                 ) as res:
-                    if res.status_code == 429:
-                        until = time.monotonic() + retry_delay(
-                            res.headers.get("Retry-After", "")
+                    if res.status_code == 429 or (
+                        initial == "images.penguinrandomhouse.com" and res.status_code == 403
+                    ):
+                        until = time.monotonic() + (
+                            max(3600, retry_delay(res.headers.get("Retry-After", "")))
+                            if res.status_code == 403
+                            else retry_delay(res.headers.get("Retry-After", ""))
                         )
                         self.cooldown[host] = self.cooldown[initial] = until
                         if self.database:
@@ -693,6 +725,27 @@ class Catalogue:
                 evicted, _ = self.cache.popitem(last=False)
                 self.digests.pop(evicted, None)
             return value
+
+    async def public_prh_preview(self, code, imprint, options):
+        """One user-requested ISBN image; no metadata, credentials, or batch crawling."""
+        source = public_cover_source(code, imprint)
+        if source.get("provider") != "PRH public image":
+            raise ValueError("Unsupported public image source")
+        code = source["isbn"]
+        url = PRH_PUBLIC_IMAGES + code
+        content = await self.fetch(url, {"alt": "none"})
+        info = await asyncio.to_thread(inspect_image, content, options)
+        if info["width"] < 256 or info["height"] < 384 or blockers(info):
+            raise ValueError("Public image missing or unusable")
+        warning = await asyncio.to_thread(watermark_warning, content)
+        if warning:
+            info["defects"].append(warning)
+        return {
+            **info, "provider": "PRH public image", "isbn": code,
+            "publisher": source["publisher"], "verified": False,
+            "relevant": True, "sources": [], "source_url": url,
+            "verification_warning": "Image-only result. Confirm the actual artwork and edition manually.",
+        }
 
     async def records(self, provider, title, volume, isbn):
         query = f"isbn:{isbn}" if isbn else f'"{title}" "Vol. {volume}"'

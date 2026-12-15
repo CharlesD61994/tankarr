@@ -49,6 +49,7 @@ type CoverState = {
   status: string;
   isbn: string;
   discovery?: { isbn?: string; sources?: string[]; publisher?: string };
+  distributor?: { isbn?: string; publisher?: string; provider?: string; url?: string };
   embedded?: Partial<Candidate> & { approved?: boolean };
 };
 type Panel = {
@@ -117,7 +118,7 @@ export function BookCovers({
         errors: string[];
         diagnostics?: string[];
       }>(id, action, { volume, digest, isbn });
-      if (action === "search") {
+      if (action === "search" || action === "public_image") {
         setRows(result.rows);
         setStatus(
           [
@@ -187,6 +188,23 @@ export function BookCovers({
           </button>
         ))}
       </div>
+      {state?.distributor?.isbn && state.distributor.url && <div className="portable-covers">
+        <strong>Distributor artwork · no extra API key</strong>
+        <p className="muted small">ISBN {state.distributor.isbn} · {state.distributor.publisher}. Check the image and edition before selecting or uploading. Existing artwork is not changed by a lookup.</p>
+        {state.distributor.provider === "PRH public image" ? <>
+          <button type="button" className="btn" onClick={() => {
+            setBetterOnly(false);
+            setMinimumOnly(false);
+            setImagesOnly(false);
+            void run("public_image");
+          }}>Fetch distributor JPEG preview</button>
+          <a href={state.distributor.url} target="_blank" rel="noopener noreferrer">Open PRH catalogue (high-resolution download)</a>
+          <small>One request on demand. No batch or automatic retry.</small>
+        </> : <>
+          <a href={state.distributor.url} target="_blank" rel="noopener noreferrer">Try Simon &amp; Schuster high-resolution JPEG</a>
+          <small>Opens in your browser. If available and appropriate, save the original and use Upload image. No server-side scraping.</small>
+        </>}
+      </div>}
       {(image?.approved || image?.verified) && <div className="portable-covers">
         <p className="muted small">Your approved or verified cover stays protected while searching. Nothing is replaced unless you explicitly choose new artwork.</p>
         <button type="button" className="btn" onClick={() => {

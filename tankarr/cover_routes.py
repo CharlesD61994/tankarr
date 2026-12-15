@@ -9,7 +9,9 @@ import uuid
 import zipfile
 from collections import OrderedDict
 
+import httpx
 from fastapi import HTTPException, Response
+from PIL import Image
 
 from tankarr.archive import count_archive_pages, replace_comic_info, sha256
 from tankarr.assemble import BookAssembler
@@ -21,9 +23,11 @@ from tankarr.cover_search import (
     Options,
     best,
     date_key,
+    describe_error,
     inspect_image,
     isbn13,
     publisher,
+    public_cover_source,
 )
 from tankarr.existing_cover import assess_reference, compatible, existing
 from tankarr.portable import XML, edit, original_page, owned, parse, save_original
@@ -136,6 +140,35 @@ class Covers:
             return True
         sidecar = self.meta._volume_cover_files(manga, vol)["sidecar"]
         return bool(sidecar and sidecar["sha256"] != record.get("artwork_sha256"))
+
+    def distributor(self, mid, vol):
+        book = self.reference(mid, vol)
+        profile = self.profile(mid)
+        if book.get("publisher") and profile.publisher and (
+            publisher(book["publisher"]) != publisher(profile.publisher)
+        ):
+            return {}
+        return public_cover_source(book.get("isbn"), profile.publisher or book.get("publisher"))
+
+    async def public_image(self, mid, vol):
+        chapter, _ = self.book(mid, vol)
+        if chapter["language"] != "en":
+            raise ValueError("English books only")
+        source = self.distributor(mid, vol)
+        if source.get("provider") != "PRH public image":
+            raise ValueError("Unsupported public image source")
+        snapshot = self.snapshot(mid, vol)
+        row = await self.catalogue.public_prh_preview(
+            source["isbn"], source["publisher"], self.options()
+        )
+        if self.snapshot(mid, vol) != snapshot or self.distributor(mid, vol) != source:
+            raise ValueError("Edition changed during search")
+        row.update(title=f"ISBN {source['isbn']} — distributor image",
+                   language="", date="", kind=self.profile(mid).kind, volume=vol)
+        self.previews[mid, vol, row["digest"]] = row
+        while len(self.previews) > 128:
+            self.previews.popitem(last=False)
+        return row
 
     async def search(self, mid, vol):
         manga = self.db.get_manga(mid)
@@ -652,7 +685,7 @@ class Covers:
                     "source": choice.get("provider", "upload"),
                     "source_url": "isbn:" + choice["isbn"]
                     if automatic
-                    else "user-upload",
+                    else choice.get("source_url", "user-upload"),
                     "selection_mode": "manual",
                     "score": 0,
                     "source_priority": 0,
@@ -891,6 +924,7 @@ class Covers:
             first=first,
             ready=ready,
             edition_repair=self.edition_repair(mid, vol, chapter, first),
+            distributor=self.distributor(mid, vol) if chapter["language"] == "en" else {},
             check=check,
         )
 
@@ -999,6 +1033,13 @@ def register_covers(app, service, metadata, validate):
             if action == "state":
                 async with covers.preview_slots:
                     return await asyncio.to_thread(covers.state, mid, vol)
+            if action == "public_image":
+                try:
+                    row = await covers.public_image(mid, vol)
+                    return dict(rows=[row], errors=[], diagnostics=[])
+                except (ValueError, OSError, httpx.HTTPError, Image.DecompressionBombError, SyntaxError) as exc:
+                    return dict(rows=[], errors=["PRH public image"],
+                                diagnostics=["PRH public image · " + describe_error(exc)])
             if action == "search":
                 _, path = covers.book(mid, vol)
                 await asyncio.to_thread(existing, path, covers.options())

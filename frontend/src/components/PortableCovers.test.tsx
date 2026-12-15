@@ -190,3 +190,35 @@ it("searches for upgrades without revoking a manual approval", async () => {
   const calls = vi.mocked(request).mock.calls;
   expect(JSON.parse(String(calls[calls.length - 1][1]?.body)).action).toBe("search");
 });
+
+
+it("offers a VIZ browser download without fetching it or revoking approval", async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    status: "approved", isbn: "",
+    distributor: {isbn: "9781569319000", publisher: "VIZ Media", provider: "Simon & Schuster",
+      url: "https://d28hgpri8am2if.cloudfront.net/book_images/cvr9781569319000_9781569319000_hr.jpg"},
+    embedded: { digest: "current", approved: true },
+  });
+  render(<BookCovers id="example" volume="1" />);
+  const link = await screen.findByRole("link", {name: "Try Simon & Schuster high-resolution JPEG"});
+  expect(link.getAttribute("target")).toBe("_blank");
+  expect(screen.queryByText("Fetch distributor JPEG preview")).toBeNull();
+  expect(screen.getByText("Revoke manual approval")).toBeTruthy();
+});
+
+it("fetches a PRH preview only upon explicit user action", async () => {
+  vi.mocked(request)
+    .mockResolvedValueOnce({
+      status: "separate", isbn: "",
+      distributor: {isbn: "9781593070205", publisher: "Dark Horse Comics", provider: "PRH public image",
+        url: "https://prhcomics.com/book/?isbn=9781593070205"},
+    })
+    .mockResolvedValueOnce({rows: [], errors: [], diagnostics: []});
+  render(<BookCovers id="example" volume="1" />);
+  fireEvent.click(await screen.findByText("Fetch distributor JPEG preview"));
+  await screen.findByText("No covers");
+  expect(vi.mocked(request)).toHaveBeenCalledWith(
+    "/api/manga/example/covers",
+    expect.objectContaining({body: expect.stringContaining('"action":"public_image"')}),
+  );
+});

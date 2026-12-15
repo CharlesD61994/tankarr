@@ -474,3 +474,41 @@ def test_prh_envelope_rejects_multiple_records():
 
     with pytest.raises(ValueError, match="ambiguous"):
         prh_record({"status": "ok", "data": {"titles": [{}, {}]}}, ISBN)
+
+
+def test_distributor_routes_restrict_isbn_and_publisher():
+    from tankarr.cover_search import public_cover_source
+
+    assert public_cover_source(ISBN, "VIZ Media LLC")["url"].endswith(
+        f"cvr{ISBN}_{ISBN}_hr.jpg"
+    )
+    assert public_cover_source("9781593070205", "Dark Horse Manga")["url"] == (
+        "https://prhcomics.com/book/?isbn=9781593070205"
+    )
+    assert not public_cover_source("9781593070206", "Dark Horse Manga")
+    assert not public_cover_source("https://example.com", "Dark Horse Manga")
+    assert not public_cover_source(ISBN, "Unknown publisher")
+
+
+@pytest.mark.asyncio
+async def test_public_prh_preview_is_one_request_without_credentials(monkeypatch):
+    cat = Catalogue(api_key="google-secret")
+    monkeypatch.setattr(cat, "prh_key", None)
+    calls = []
+    image = picture(1200, 1800)
+    async def fetch(url, params=None):
+        calls.append((url, params))
+        return image
+    monkeypatch.setattr(cat, "fetch", fetch)
+    monkeypatch.setattr("tankarr.cover_search.watermark_warning", lambda _: None)
+    code = "9781593070205"
+    row = await cat.public_prh_preview(code, "Dark Horse Manga", Options())
+    assert calls == [("https://images.penguinrandomhouse.com/cover/m/" + code, {"alt": "none"})]
+    assert row["width"] == 1200 and row["height"] == 1800
+    assert row["verified"] is False and not best([row])
+    with pytest.raises(ValueError):
+        await cat.public_prh_preview(ISBN, "VIZ Media", Options())
+    assert len(calls) == 1
+    assert origin(calls[0][0]) == "images.penguinrandomhouse.com"
+    with pytest.raises(ValueError):
+        origin("https://images.penguinrandomhouse.com/author/123")
