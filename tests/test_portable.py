@@ -898,3 +898,32 @@ def test_normalized_comparison_tolerates_brightness_change_but_not_unrelated_art
     assert match["normalized_hash_distance"] <= 28
     assert match["normalized_gray_rms"] <= 30
     assert mismatch["normalized_hash_distance"] > 28 or mismatch["normalized_gray_rms"] > 30
+
+
+@pytest.mark.asyncio
+async def test_distributor_original_reused_after_cache_reset(complete_book, monkeypatch):
+    db, service, assembler, _ = complete_book
+    mid, vol = "manga-1", "12"
+    result = await assembler.assemble(mid, vol, assembler.preview(mid, vol)["confirmation_snapshot"])
+    meta = MetadataService(service.settings, db, None, {}, [])
+    covers = Covers(service, meta)
+    from tankarr.cover_search import public_cover_source
+    source = public_cover_source("9781569319000", "VIZ Media")
+    monkeypatch.setattr(covers, "distributor", lambda *_: source)
+    content = picture(1500, 2241)
+    calls = []
+    async def fetch(url, params=None):
+        calls.append(url)
+        key = (url, str(params))
+        covers.catalogue.cache[key] = (time.monotonic() + 120, content)
+        return content
+    monkeypatch.setattr(covers.catalogue, "fetch", fetch)
+    monkeypatch.setattr("tankarr.cover_search.watermark_warning", lambda _: None)
+    first = await covers.public_image(mid, vol)
+    covers.catalogue.cache.clear()
+    covers.catalogue.digests.clear()
+    covers.previews.clear()
+    second = await covers.public_image(mid, vol)
+    assert first["digest"] == second["digest"] and second["saved_on_server"]
+    assert calls == [source["url"]]
+    assert sha256(Path(result["path"])) == result["chapter"]["library_sha256"]

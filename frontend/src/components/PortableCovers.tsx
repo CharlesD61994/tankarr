@@ -140,7 +140,20 @@ export function BookCovers({
         void call<CoverState>(id, "state", { volume }).then(setState).catch(() => setState(undefined));
       }
     } catch (e) {
-      setStatus(String(e));
+      if (action === "select_embed" && digest) {
+        try {
+          const current = await call<CoverState>(id, "state", { volume });
+          setState(current);
+          if (current.first?.digest === digest && current.embedded?.digest === digest) {
+            setStatus(`Cover embedded and confirmed — ${current.first.width} × ${current.first.height}`);
+            refresh?.();
+          } else {
+            setStatus("Integration not confirmed. Original saved on server; check status before retrying. " + String(e));
+          }
+        } catch {
+          setStatus("Connection lost; integration not confirmed. Original saved on server. Reopen this volume to check before retrying.");
+        }
+      } else setStatus(String(e));
     } finally {
       setBusy(false);
     }
@@ -298,10 +311,10 @@ export function BookCovers({
               onClick={() => {
                 if (r.saved_on_server) {
                   if (!window.confirm("Use this cover and integrate it into the CBZ? Verify the illustration and volume first.")) return;
-                  const replace = first?.digest && !first.managed && window.confirm(
-                    "Is the existing first page already a cover? OK: replace it (original remains restorable). Cancel: add this image as a new first page."
-                  );
-                  void run("select_embed", r.digest, replace ? first?.digest : undefined);
+                  if (first?.digest && !first.managed && !window.confirm(
+                    "Confirm the current first page is a cover and may be replaced. The original remains restorable. Cancel stops the operation."
+                  )) return;
+                  void run("select_embed", r.digest, first?.digest);
                 } else if (r.provider !== "PRH public image" || window.confirm(
                   "I checked this image against the requested English volume and want to select it manually. The image is not proof of the book's edition."
                 )) void run("select", r.digest);

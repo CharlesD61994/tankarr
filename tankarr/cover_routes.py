@@ -658,6 +658,8 @@ class Covers:
                 chapter, book_path = self.book(mid, vol)
                 first = await asyncio.to_thread(existing, book_path, options, content)
                 if first:
+                    if action == "select_embed" and replace_digest and first["digest"] != replace_digest:
+                        raise ValueError("First page changed")
                     candidate = await asyncio.to_thread(inspect_image, content, options)
                     smaller = (
                         candidate["width"] < first["width"]
@@ -688,11 +690,8 @@ class Covers:
                             return "Existing cover retained — higher quality"
                         if first.get("front"):
                             return REVIEW
-                    if action == "select_embed" and replace_digest:
-                        if first["digest"] != replace_digest:
-                            raise ValueError("First page changed")
-                        if not first["managed"]:
-                            replace_first = True
+                    if action == "select_embed" and replace_digest and not first["managed"]:
+                        replace_first = True
                 elif action == "select_embed" and replace_digest:
                     raise ValueError("First page changed")
             artwork = None
@@ -751,6 +750,12 @@ class Covers:
                 replace_first,
             )
         self.db.delete_setting(f"covers.retry.{mid}.{vol}")
+        confirmation = None
+        if action == "select_embed" and path:
+            confirmed = await asyncio.to_thread(existing, path, options)
+            if confirmed.get("digest") != digest:
+                raise ValueError("Embedded cover could not be confirmed")
+            confirmation = f"Cover embedded and confirmed — {confirmed['width']} × {confirmed['height']}"
         try:
             if path and notify:
                 await self.service._sync_imported_path_with_komga(path)
@@ -768,12 +773,7 @@ class Covers:
             )
         if action == "restore":
             return "Restored CBZ. Separate poster retained."
-        if action == "select_embed" and path:
-            confirmed = await asyncio.to_thread(existing, path, options)
-            if confirmed.get("digest") != digest:
-                raise ValueError("Embedded cover could not be confirmed")
-            return f"Cover embedded and confirmed — {confirmed['width']} × {confirmed['height']}"
-        return "embedded" if path else "separate"
+        return confirmation or ("embedded" if path else "separate")
 
     def history(self, mid):
         return json.loads(self.db.get_setting("covers.history." + mid) or "[]")
@@ -1110,10 +1110,11 @@ def register_covers(app, service, metadata, validate):
                 raise HTTPException(
                     409, "Search this volume again before choosing a cover"
                 )
-            status = await covers.apply(
-                mid, vol, action, body.get("digest"),
-                replace_digest=body.get("replace_digest") if action == "select_embed" else None,
-            )
+            if action == "select_embed":
+                status = await covers.apply(mid, vol, action, body.get("digest"),
+                                            replace_digest=body.get("replace_digest"))
+            else:
+                status = await covers.apply(mid, vol, action, body.get("digest"))
             covers.db.save_setting(f"covers.last.{mid}.{vol}", status)
             return {
                 "status": status,
