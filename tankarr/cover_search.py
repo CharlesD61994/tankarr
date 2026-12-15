@@ -443,7 +443,7 @@ def public_cover_source(code, imprint):
     if imprint == "VIZ Media":
         return {
             "isbn": code, "publisher": imprint, "provider": "Simon & Schuster",
-            # A potential browser download, not a verified asset or scraper endpoint.
+            # Fixed public file link; not a verified edition or catalogue API.
             "url": f"https://d28hgpri8am2if.cloudfront.net/book_images/cvr{code}_{code}_hr.jpg",
         }
     if imprint in PRH_PUBLIC_PUBLISHERS:
@@ -509,6 +509,7 @@ def origin(url, *, redirected=False):
         "api.penguinrandomhouse.com": r"/resources/v2/title/domains/PRH\.US/titles/97[89][0-9]{10}",
         "images.randomhouse.com": r"/cover/m/97[89][0-9]{10}",
         "images.penguinrandomhouse.com": r"/cover/m/97[89][0-9]{10}",
+        "d28hgpri8am2if.cloudfront.net": r"/book_images/cvr(97[89][0-9]{10})_\1_hr\.jpg",
         "books.google.com": r"/(?:books/content|books|image)",
         "books.googleusercontent.com": r"/(?:books/content|books|image|content)",
         "covers.openlibrary.org": r"/b/(?:id|isbn)/[0-9]+-L\.jpg",
@@ -562,6 +563,7 @@ def origin(url, *, redirected=False):
         parsed.scheme != "https"
         or parsed.netloc not in paths
         or parsed.fragment
+        or (parsed.netloc == "d28hgpri8am2if.cloudfront.net" and parsed.query)
         or not re.fullmatch(paths[parsed.netloc], parsed.path)
         or any(ord(c) < 33 or c == "\\" for c in url)
     ):
@@ -640,7 +642,7 @@ class Catalogue:
                 if remaining > 0:
                     raise ValueError(
                         f"Provider cooling down ({int(remaining) + 1}s)"
-                        if initial == "images.penguinrandomhouse.com"
+                        if initial in ("images.penguinrandomhouse.com", "d28hgpri8am2if.cloudfront.net")
                         else f"Provider cooling down (HTTP 429, {int(remaining) + 1}s)"
                     )
                 await asyncio.sleep(max(0, self.next_request - now))
@@ -652,7 +654,8 @@ class Catalogue:
                     "GET", url, params=params, headers=headers
                 ) as res:
                     if res.status_code == 429 or (
-                        initial == "images.penguinrandomhouse.com" and res.status_code == 403
+                        initial in ("images.penguinrandomhouse.com", "d28hgpri8am2if.cloudfront.net")
+                        and res.status_code == 403
                     ):
                         until = time.monotonic() + (
                             max(3600, retry_delay(res.headers.get("Retry-After", "")))
@@ -727,21 +730,34 @@ class Catalogue:
             return value
 
     async def public_prh_preview(self, code, imprint, options):
-        """One user-requested ISBN image; no metadata, credentials, or batch crawling."""
+        if public_cover_source(code, imprint).get("provider") != "PRH public image":
+            raise ValueError("Unsupported public image source")
+        return await self.public_distributor_preview(code, imprint, options)
+
+    async def public_distributor_preview(self, code, imprint, options):
+        """Fetch one explicitly requested public image; never crawl or retry."""
         source = public_cover_source(code, imprint)
-        if source.get("provider") != "PRH public image":
+        provider = source.get("provider")
+        if provider not in ("PRH public image", "Simon & Schuster"):
             raise ValueError("Unsupported public image source")
         code = source["isbn"]
-        url = PRH_PUBLIC_IMAGES + code
-        content = await self.fetch(url, {"alt": "none"})
-        info = await asyncio.to_thread(inspect_image, content, options)
+        url = PRH_PUBLIC_IMAGES + code if provider == "PRH public image" else source["url"]
+        content = await self.fetch(url, {"alt": "none"} if provider == "PRH public image" else None)
+        return await asyncio.to_thread(self.distributor_image_info, content, source, options)
+
+    @staticmethod
+    def distributor_image_info(content, source, options):
+        provider = source["provider"]
+        code = source["isbn"]
+        url = PRH_PUBLIC_IMAGES + code if provider == "PRH public image" else source["url"]
+        info = inspect_image(content, options)
         if info["width"] < 256 or info["height"] < 384 or blockers(info):
             raise ValueError("Public image missing or unusable")
-        warning = await asyncio.to_thread(watermark_warning, content)
+        warning = watermark_warning(content)
         if warning:
             info["defects"].append(warning)
         return {
-            **info, "provider": "PRH public image", "isbn": code,
+            **info, "provider": provider, "isbn": code,
             "publisher": source["publisher"], "verified": False,
             "relevant": True, "sources": [], "source_url": url,
             "verification_warning": "Image-only result. Confirm the actual artwork and edition manually.",

@@ -4,6 +4,7 @@ import { serverUrl } from "../serverUrl";
 
 type Candidate = {
   digest: string;
+  saved_on_server?: boolean;
   image_error?: string;
   verification_error?: string;
   verification_warning?: string;
@@ -109,7 +110,7 @@ export function BookCovers({
       .catch((error) => active && setStatus(String(error)));
     return () => { active = false; };
   }, [id, volume]);
-  async function run(action: string, digest?: string) {
+  async function run(action: string, digest?: string, replaceDigest?: string) {
     setBusy(true);
     try {
       const result = await call<{
@@ -118,7 +119,7 @@ export function BookCovers({
         errors: string[];
         diagnostics?: string[];
         distributor?: CoverState["distributor"];
-      }>(id, action, { volume, digest, isbn });
+      }>(id, action, { volume, digest, isbn, replace_digest: replaceDigest });
       if (action === "search" || action === "public_image") {
         setRows(result.rows);
         if (result.distributor !== undefined) {
@@ -206,7 +207,14 @@ export function BookCovers({
           <small>One request on demand. No batch or automatic retry.</small>
         </> : <>
           <a href={state.distributor.url} target="_blank" rel="noopener noreferrer">Try Simon &amp; Schuster high-resolution JPEG</a>
-          <small>Opens in your browser. If available and appropriate, save the original and use Upload image. No server-side scraping.</small>
+          <button type="button" className="btn" onClick={() => {
+            if (!window.confirm("Download this one public image to your private library? Only proceed if your use is permitted. No bulk search or access bypass.")) return;
+            setBetterOnly(false);
+            setMinimumOnly(false);
+            setImagesOnly(false);
+            void run("public_image");
+          }}>Download JPEG to server</button>
+          <small>One explicit file request, not a catalogue scraper. The original stays on the server. Browser download remains available.</small>
         </>}
       </div>}
       {(image?.approved || image?.verified) && <div className="portable-covers">
@@ -275,6 +283,7 @@ export function BookCovers({
               <br />
               {r.digest ? <>{r.width} × {r.height} · {r.format} · {r.size.toLocaleString()} B
                 · {r.quality} {r.defects.join(", ")}</> : r.image_error ?? "Metadata only"}
+              {r.saved_on_server && <p className="muted small">Original saved on server</p>}
               {r.relevant !== false && r.verification_error && <p className="muted small">{r.verification_error}</p>}
               {r.relevant !== false && r.verification_warning && <p className="muted small">{r.verification_warning}</p>}
               {r.relevant !== false && !r.verified && r.isbn && (
@@ -287,12 +296,18 @@ export function BookCovers({
               className="btn"
               type="button"
               onClick={() => {
-                if (r.provider !== "PRH public image" || window.confirm(
+                if (r.saved_on_server) {
+                  if (!window.confirm("Use this cover and integrate it into the CBZ? Verify the illustration and volume first.")) return;
+                  const replace = first?.digest && !first.managed && window.confirm(
+                    "Is the existing first page already a cover? OK: replace it (original remains restorable). Cancel: add this image as a new first page."
+                  );
+                  void run("select_embed", r.digest, replace ? first?.digest : undefined);
+                } else if (r.provider !== "PRH public image" || window.confirm(
                   "I checked this image against the requested English volume and want to select it manually. The image is not proof of the book's edition."
                 )) void run("select", r.digest);
               }}
             >
-              Select
+              {r.saved_on_server ? "Use and embed cover" : "Select"}
             </button>}
           </div>
         );

@@ -203,6 +203,7 @@ it("offers a VIZ browser download without fetching it or revoking approval", asy
   const link = await screen.findByRole("link", {name: "Try Simon & Schuster high-resolution JPEG"});
   expect(link.getAttribute("target")).toBe("_blank");
   expect(screen.queryByText("Fetch distributor JPEG preview")).toBeNull();
+  expect(screen.getByText("Download JPEG to server")).toBeTruthy();
   expect(screen.getByText("Revoke manual approval")).toBeTruthy();
 });
 

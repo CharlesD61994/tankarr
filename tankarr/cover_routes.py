@@ -150,19 +150,53 @@ class Covers:
             return {}
         return public_cover_source(book.get("isbn"), profile.publisher or book.get("publisher"))
 
+    def saved_distributor_image(self, mid, vol, source):
+        """Read a bounded, content-addressed original from this volume's saved lookup."""
+        key = f"covers.distributor.{mid}.{vol}"
+        saved = json.loads(self.db.get_setting(key) or "{}")
+        digest = saved.get("digest")
+        if saved.get("source") != source or not self.service._valid_sha256(digest or ""):
+            return None
+        path = self.meta.settings.data_dir / "cover-originals" / digest
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or path.stat().st_size > 20 * 1024**2:
+            return None
+        data = path.read_bytes()
+        return data if hashlib.sha256(data).hexdigest() == digest else None
+
     async def public_image(self, mid, vol):
         chapter, _ = self.book(mid, vol)
         if chapter["language"] != "en":
             raise ValueError("English books only")
         source = self.distributor(mid, vol)
-        if source.get("provider") != "PRH public image":
+        if source.get("provider") not in ("PRH public image", "Simon & Schuster"):
             raise ValueError("Unsupported public image source")
+        self.service.assert_mutations_allowed()
         snapshot = self.snapshot(mid, vol)
-        row = await self.catalogue.public_prh_preview(
-            source["isbn"], source["publisher"], self.options()
-        )
-        if self.snapshot(mid, vol) != snapshot or self.distributor(mid, vol) != source:
-            raise ValueError("Edition changed during search")
+        content = await asyncio.to_thread(self.saved_distributor_image, mid, vol, source)
+        if content is None:
+            row = await self.catalogue.public_distributor_preview(
+                source["isbn"], source["publisher"], self.options()
+            )
+            content = self.catalogue.image(row["digest"])
+        else:
+            row = await asyncio.to_thread(self.catalogue.distributor_image_info, content, source, self.options())
+        async with self.meta._series_lock(mid), self.service._mutation_lock:
+            self.service.assert_mutations_allowed()
+            if self.snapshot(mid, vol) != snapshot or self.distributor(mid, vol) != source:
+                raise ValueError("Edition changed during search")
+            await BookAssembler._finish_thread(save_original, self.meta.settings, content)
+            self.db.save_setting(f"covers.distributor.{mid}.{vol}", json.dumps({
+                "source": source, "digest": row["digest"],
+            }))
+        # Keep the preview accessible through the existing digest endpoint.
+        async with self.catalogue.lock:
+            cache_key = ("saved-distributor", row["digest"])
+            self.catalogue.cache[cache_key] = (time.monotonic() + 3600, content)
+            self.catalogue.digests[cache_key] = row["digest"]
+            while len(self.catalogue.cache) > 128 or sum(len(v) for _, v in self.catalogue.cache.values()) > 64 * 1024**2:
+                evicted, _ = self.catalogue.cache.popitem(last=False)
+                self.catalogue.digests.pop(evicted, None)
+        row["saved_on_server"] = True
         row.update(title=f"ISBN {source['isbn']} — distributor image",
                    language="", date="", kind=self.profile(mid).kind, volume=vol)
         self.previews[mid, vol, row["digest"]] = row
@@ -499,7 +533,7 @@ class Covers:
         )
         return "English edition metadata corrected — manually confirmed"
 
-    async def apply(self, mid, vol, action, digest=None, *, notify=True):
+    async def apply(self, mid, vol, action, digest=None, *, notify=True, replace_digest=None):
         options = self.options()
         manga = self.db.get_manga(mid)
         automatic = action == "auto"
@@ -594,8 +628,16 @@ class Covers:
                 if self.book(mid, vol)[0]["language"] != "en":
                     return "review language"
             prepared = None
-            if action in ("auto", "select"):
-                content = self.catalogue.image(digest)
+            if action in ("auto", "select", "select_embed"):
+                if action == "select_embed":
+                    source = self.distributor(mid, vol)
+                    if not choice or choice.get("provider") != source.get("provider") or choice.get("isbn") != source.get("isbn"):
+                        raise ValueError("Edition changed during search")
+                    content = await asyncio.to_thread(self.saved_distributor_image, mid, vol, source)
+                    if not content or hashlib.sha256(content).hexdigest() != digest:
+                        raise ValueError("Preview expired. Search again.")
+                else:
+                    content = self.catalogue.image(digest)
                 prepared = await asyncio.to_thread(
                     self.meta.artwork.prepare_bytes, content
                 )
@@ -612,7 +654,7 @@ class Covers:
             else:
                 raise ValueError("Unknown action")
             replace_first = False
-            if content and (automatic or options.embed or action == "embed"):
+            if content and (automatic or options.embed or action in ("embed", "select_embed")):
                 chapter, book_path = self.book(mid, vol)
                 first = await asyncio.to_thread(existing, book_path, options, content)
                 if first:
@@ -646,6 +688,13 @@ class Covers:
                             return "Existing cover retained — higher quality"
                         if first.get("front"):
                             return REVIEW
+                    if action == "select_embed" and replace_digest:
+                        if first["digest"] != replace_digest:
+                            raise ValueError("First page changed")
+                        if not first["managed"]:
+                            replace_first = True
+                elif action == "select_embed" and replace_digest:
+                    raise ValueError("First page changed")
             artwork = None
             if prepared:
                 stored = await asyncio.to_thread(
@@ -698,7 +747,7 @@ class Covers:
                 content,
                 automatic,
                 artwork,
-                options.embed or action in ("embed", "restore"),
+                options.embed or action in ("embed", "restore", "select_embed"),
                 replace_first,
             )
         self.db.delete_setting(f"covers.retry.{mid}.{vol}")
@@ -719,6 +768,11 @@ class Covers:
             )
         if action == "restore":
             return "Restored CBZ. Separate poster retained."
+        if action == "select_embed" and path:
+            confirmed = await asyncio.to_thread(existing, path, options)
+            if confirmed.get("digest") != digest:
+                raise ValueError("Embedded cover could not be confirmed")
+            return f"Cover embedded and confirmed — {confirmed['width']} × {confirmed['height']}"
         return "embedded" if path else "separate"
 
     def history(self, mid):
@@ -1038,8 +1092,9 @@ def register_covers(app, service, metadata, validate):
                     row = await covers.public_image(mid, vol)
                     return dict(rows=[row], errors=[], diagnostics=[])
                 except (ValueError, OSError, httpx.HTTPError, Image.DecompressionBombError, SyntaxError) as exc:
-                    return dict(rows=[], errors=["PRH public image"],
-                                diagnostics=["PRH public image · " + describe_error(exc)])
+                    provider = covers.distributor(mid, vol).get("provider", "Distributor")
+                    return dict(rows=[], errors=[provider],
+                                diagnostics=[provider + " · " + describe_error(exc)])
             if action == "search":
                 _, path = covers.book(mid, vol)
                 await asyncio.to_thread(existing, path, covers.options())
@@ -1049,13 +1104,16 @@ def register_covers(app, service, metadata, validate):
                     distributor=covers.distributor(mid, vol),
                 )
             if (
-                action == "select"
+                action in ("select", "select_embed")
                 and (mid, vol, body.get("digest")) not in covers.previews
             ):
                 raise HTTPException(
                     409, "Search this volume again before choosing a cover"
                 )
-            status = await covers.apply(mid, vol, action, body.get("digest"))
+            status = await covers.apply(
+                mid, vol, action, body.get("digest"),
+                replace_digest=body.get("replace_digest") if action == "select_embed" else None,
+            )
             covers.db.save_setting(f"covers.last.{mid}.{vol}", status)
             return {
                 "status": status,
@@ -1092,6 +1150,9 @@ def register_covers(app, service, metadata, validate):
                 "Missing ledger or unresolved cover transaction",
                 "Missing original artwork",
                 "Edition repair unavailable. Search the volume again.",
+                "First page changed",
+                "Embedded cover could not be confirmed",
+                "Edition changed during search",
             }:
                 raise HTTPException(409, reason) from exc
             raise HTTPException(

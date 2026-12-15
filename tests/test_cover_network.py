@@ -512,3 +512,23 @@ async def test_public_prh_preview_is_one_request_without_credentials(monkeypatch
     assert origin(calls[0][0]) == "images.penguinrandomhouse.com"
     with pytest.raises(ValueError):
         origin("https://images.penguinrandomhouse.com/author/123")
+
+
+@pytest.mark.asyncio
+async def test_explicit_viz_public_download_uses_fixed_url(monkeypatch):
+    from tankarr.cover_search import public_cover_source
+    cat = Catalogue()
+    source = public_cover_source(ISBN, "VIZ Media")
+    calls = []
+    async def fetch(url, params=None):
+        calls.append((url, params))
+        return picture(1500, 2241)
+    monkeypatch.setattr(cat, "fetch", fetch)
+    monkeypatch.setattr("tankarr.cover_search.watermark_warning", lambda _: None)
+    row = await cat.public_distributor_preview(ISBN, "VIZ Media", Options())
+    assert calls == [(source["url"], None)]
+    assert row["width"] == 1500 and not row["verified"]
+    assert origin(source["url"]) == "d28hgpri8am2if.cloudfront.net"
+    for url in (source["url"] + "?x=1", source["url"].replace("_" + ISBN, "_9781593070205")):
+        with pytest.raises(ValueError):
+            origin(url)
