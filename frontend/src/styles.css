@@ -5183,3 +5183,4 @@ select.input option {
 .portable-covers label:has(input[type=checkbox]) { flex-wrap: nowrap; }
 .portable-covers label input[type=checkbox] { flex: none; margin: 0; }
 .portable-covers { overflow-wrap: anywhere; }
+.book-json.input { display: block; width: 100%; height: min(46dvh, 28rem); font-size: 16px; font-family: monospace; resize: vertical; }

@@ -91,11 +91,32 @@ class UpdateMangaRequest(BaseModel):
     category_override: SeriesCategory | Literal["automatic"] | None = None
 
 
+class ChapterIdentity(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=64)
+    aliases: list[str] = Field(default_factory=list, max_length=32)
+    release_id: str | None = Field(None, min_length=1, max_length=512)
+
+
 class ChapterMapBoundaryRequest(BaseModel):
     model_config = ConfigDict(coerce_numbers_to_str=True, extra="forbid")
 
     volume: str = Field(min_length=1, max_length=32, pattern=r"^\d+(?:\.\d+)?$")
-    first_chapter: str = Field(min_length=1, max_length=32, pattern=r"^\d+(?:\.\d+)?$")
+    first_chapter: str | None = Field(None, min_length=1, max_length=64)
+    last_chapter: str | None = Field(None, min_length=1, max_length=64)
+    chapters: list[str | ChapterIdentity] | None = Field(None, max_length=10000)
+    preliminary: list[str | ChapterIdentity] = Field(
+        default_factory=list, max_length=500
+    )
+    special: list[str | ChapterIdentity] = Field(default_factory=list, max_length=500)
+    excluded: list[str] = Field(default_factory=list, max_length=1000)
+    outside: list[str] = Field(default_factory=list, max_length=1000)
+    confirmed: bool | None = Field(None, strict=True)
+    published: bool | None = Field(None, strict=True)
+    latest_after: bool | None = Field(None, strict=True)
+    edition: Literal["standard", "omnibus", "collector", "deluxe", "special"] | None = (
+        None
+    )
 
 
 class BookReadingItem(BaseModel):

@@ -752,7 +752,9 @@ def load_series_units(
     from tankarr.series_form import apply_series_form
 
     with database.read_snapshot():
-        manga = database.get_manga(manga_id, include_logical_counts=False)
+        manga = database.get_manga(
+            manga_id, include_logical_counts=False, include_book_settings=True
+        )
         manga["_unit_context"] = _context(manga)
         releases = database.list_chapters(manga_id, manga["preferred_language"])
         stored_entries = database.chapter_map(manga_id)
@@ -780,7 +782,10 @@ def load_series_units(
         content=content,
         frontier=frontier,
     )
-    if sync:
+    from tankarr.book_map import apply_management
+
+    apply_management(manga, units, releases)
+    if sync and not units.get("extended"):
         try:
             units["sync"] = sync_books(database, manga_id, units)
         except Exception:  # noqa: BLE001 - the page never fails for bookkeeping
