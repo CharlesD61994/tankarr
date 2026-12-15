@@ -5184,3 +5184,24 @@ select.input option {
 .portable-covers label input[type=checkbox] { flex: none; margin: 0; }
 .portable-covers { overflow-wrap: anywhere; }
 .book-json.input { display: block; width: 100%; height: min(46dvh, 28rem); font-size: 16px; font-family: monospace; resize: vertical; }
+
+.portable-covers :is(input:not([type="checkbox"]), select) {
+  background: #1e1e1e;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 7px;
+}
+.portable-covers img { max-width: 100%; height: auto; }
+@media (max-width: 620px) {
+  .modal:has(.book-json, .portable-covers, .responsive-list-table) :is(.modal-footer, .toolbar-group) {
+    flex-wrap: wrap;
+  }
+  .modal:has(.book-json, .portable-covers, .responsive-list-table) :is(.btn, input, textarea) {
+    min-height: 44px;
+    max-width: 100%;
+    white-space: normal;
+  }
+  .modal .responsive-list-table input.input { min-width: 0; width: 100%; font-size: 16px; }
+  .modal .book-json.input { white-space: pre-wrap; overflow-wrap: anywhere; }
+}

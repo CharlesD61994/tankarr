@@ -1,3 +1,4 @@
+import { AssemblyReview, PublicationControls } from "../components/PublicationControls";
 import { SeriesCovers, embedOriginal } from "../components/PortableCovers";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -206,6 +207,7 @@ export default function SeriesPage({ id }: { id: string }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [showEdit, setShowEdit] = useState(false);
   const [showChapterRecovery, setShowChapterRecovery] = useState(false);
+  const [assembly, setAssembly] = useState<string | null>(null);
   const [showChapterMap, setShowChapterMap] = useState(false);
   const [showAudit, setShowAudit] = useState(false);
   const [showMetadataSources, setShowMetadataSources] = useState(false);
@@ -787,6 +789,8 @@ export default function SeriesPage({ id }: { id: string }) {
         </div>
       </div>
 
+      <PublicationControls key={`publication:${manga.id}`} id={manga.id} ended={publication.key === "ended"} refresh={() => void load(true)} />
+      {assembly !== null && <AssemblyReview key={`review:${manga.id}:${assembly}`} id={manga.id} volume={assembly} close={() => setAssembly(null)} refresh={() => void load(true)} />}
       <SeriesCovers key={`covers:${manga.id}`} id={manga.id} choose={(volume) => setVolumeCover({ volume })} refresh={() => void load(true)} />
 
       <div className="toolbar">
@@ -837,6 +841,7 @@ export default function SeriesPage({ id }: { id: string }) {
           <button type="button" className="btn" disabled={busy} onClick={() => setShowEdit(true)}>
             <Icon name="edit" /> {t("Edit")}
           </button>
+          <button type="button" className="btn" disabled={busy} onClick={() => setAssembly("")}>Assemble all covered books</button>
           <button type="button" className="btn" disabled={busy} onClick={() => setShowAudit(true)}>{t("Audit files")}</button>
           <button type="button" className="btn" disabled={busy} onClick={() => setShowChapterMap(true)}>
             <Icon name="library" /> {t("Set book boundaries")}
@@ -932,6 +937,7 @@ export default function SeriesPage({ id }: { id: string }) {
         readerLabel={readerLink?.label ?? "reader"}
         bookmark={readerLink?.bookmark}
         readerUrl={(releaseId) => readerBooks.get(releaseId)?.url}
+        onAssemble={setAssembly}
         onSetBoundaries={() => setShowChapterMap(true)}
         onSetBookMonitoring={(book, state) => void run(
           () => api.setVolumeMonitoring(manga.id, book.volume, state),

@@ -202,3 +202,14 @@ it("imports JSON only into a draft and still requires preview", async () => {
   await previewChanges();
   expect(api.previewChapterMap).toHaveBeenCalledWith("series-one", [{ volume: "1", first_chapter: "1" }, { volume: "2", first_chapter: "6" }], expect.any(AbortSignal));
 });
+
+it("preserves explicit ends and excluded chapters through preview and confirmation", async () => {
+  const rows=[{ volume:"1", first_chapter:"1",last_chapter:"3",confirmed:true,excluded:["2"],latest_after:true }];
+  vi.mocked(api.chapterMap).mockResolvedValue({...state,boundaries:rows});
+  editor();
+  const json=await screen.findByLabelText("Extended chapter map JSON");
+  expect(JSON.parse((json as HTMLTextAreaElement).value).boundaries).toEqual(rows);
+  fireEvent.click(screen.getByRole("button",{name:/^preview (changes|assignments|boundaries|book)/i}));
+  fireEvent.click(await screen.findByRole("button",{name:"Confirm and save boundaries"}));
+  expect(vi.mocked(api.saveChapterMap).mock.lastCall?.[1]).toEqual(rows);
+});

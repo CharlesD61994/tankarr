@@ -4,6 +4,7 @@ import { serverUrl } from "../serverUrl";
 
 type Candidate = {
   digest: string;
+  image_error?: string;
   title: string;
   provider: string;
   publisher: string;
@@ -84,7 +85,7 @@ export function BookCovers({
         setStatus(r.status);
         setIsbn(r.isbn);
       })
-      .catch(() => active && setStatus("No unique managed CBZ"));
+      .catch((error) => active && setStatus(String(error)));
     return () => { active = false; };
   }, [id, volume]);
   async function run(action: string, digest?: string) {
@@ -121,9 +122,11 @@ export function BookCovers({
   return (
     <fieldset disabled={busy} className="portable-covers">
       <legend>English volume cover</legend>
-      {state?.first?.digest && <p>First page · {state.first.width} × {state.first.height} · {state.first.quality} · {state.first.defects.join(", ")}
+      {state?.first?.digest && <div className="artwork-upload-row">
+        <img src={serverUrl("/api/manga/"+encodeURIComponent(id)+"/covers/"+encodeURIComponent(volume)+"/first/"+state.first.digest)} alt="Existing first CBZ page" width="90" />
+        <p>First page · {state.first.width} × {state.first.height} · {state.first.quality} · {state.first.defects.join(", ")}
         {state.first.front?.length ? " · FrontCover index " + state.first.front.join(", ") : ""}
-      </p>}
+      </p></div>}
       {state?.check?.time && <small>Last search {new Date(state.check.time * 1000).toLocaleString()} · {state.check.errors?.join(" · ")}</small>}
       {image?.digest && (
         <p>Embedded in CBZ · {image.provider} · {image.width} × {image.height}
@@ -192,7 +195,7 @@ export function BookCovers({
                 .join(" · ")}
               <br />
               {r.digest ? <>{r.width} × {r.height} · {r.format} · {r.size.toLocaleString()} B
-                · {r.quality} {r.defects.join(", ")}</> : "Metadata only"}
+                · {r.quality} {r.defects.join(", ")}</> : r.image_error ?? "Metadata only"}
               {!r.verified && r.isbn && (
                 <button className="btn" type="button" onClick={() => setIsbn(r.isbn)}>
                   Copy ISBN to reference
@@ -272,12 +275,12 @@ export function SeriesCovers({ id, choose, refresh }: {
           </details>
           <fieldset disabled={running} onChange={() => setDirty(true)}>
           <legend>Reference edition for this series</legend>
-          <p className="muted small">Keep both providers enabled for ISBN discovery. A known English publisher can be detected automatically.</p>
+          <p className="muted small">Use both catalogues for cross-checks. For single-catalogue discovery, specify the English publisher.</p>
           <div className="chip-row">
             {(["english_title", "publisher"] as const).map((key) => (
               <label key={key}>
                 {key === "publisher" ? "Publisher" : "English title"}
-                <input
+                <input className="input"
                   value={panel.edition[key]}
                   onChange={(e) =>
                     setPanel({
@@ -288,7 +291,7 @@ export function SeriesCovers({ id, choose, refresh }: {
                 />
               </label>
             ))}
-            <select
+            <select className="input"
               aria-label="Edition"
               value={panel.edition.kind}
               onChange={(e) =>
@@ -344,7 +347,7 @@ export function SeriesCovers({ id, choose, refresh }: {
           </label>
           <label>
             Provider priority
-            <select
+            <select className="input"
               value={o.providers.join(",")}
               onChange={(e) =>
                 change({ providers: e.target.value.split(",").filter(Boolean) })

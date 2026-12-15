@@ -107,3 +107,26 @@ test("portable covers: review a missing book and configure retries on a phone", 
     expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   }
 });
+
+test("hybrid controls and exact map fit a small phone",async ({page})=>{
+  await page.setViewportSize({width:360,height:640});
+  await page.route("**/api/library/publication",route=>route.fulfill({json:{
+    active:false,configured:true,options:{},effective:{management:"automatic",publication:"legacy"},published:[]
+  }}));
+  await page.route("**/api/manga/browser-000/chapter-map", route => route.fulfill({json:{
+    boundaries:[{volume:"1",first_chapter:"1",last_chapter:"7",confirmed:true,latest_after:true}],
+    last_known_chapter:"9",suggestions:[],warnings:[],revision:"v1"
+  }}));
+  await page.goto("/#/series/browser-000");
+  await page.getByText("Book management and library publication").click();
+  await page.getByRole("combobox",{name:"Management",exact:true}).selectOption("hybrid");
+  await page.getByRole("combobox",{name:"Reader library",exact:true}).selectOption("hybrid");
+  await expect(page.getByRole("button",{name:"Save library settings"})).toBeEnabled();
+  await page.getByRole("button",{name:"Set book boundaries",exact:true}).first().click();
+  const dialog=page.getByRole("dialog",{name:"Set book boundaries"});
+  await expect(dialog.getByLabel("Extended chapter map JSON")).toBeVisible();
+  const preview=dialog.getByRole("button",{name:"Preview changes"});
+  await preview.scrollIntoViewIfNeeded();
+  await expect(preview).toBeInViewport();
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+});

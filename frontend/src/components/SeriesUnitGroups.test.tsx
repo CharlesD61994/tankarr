@@ -313,3 +313,16 @@ it("offers a volume cover choice and shows the current poster", () => {
   fireEvent.click(screen.getByRole("button", { name: "Choose cover for book 4" }));
   expect(choose).toHaveBeenCalledOnce();
 });
+
+it("keeps real volume files visible for a running chapter shelf", () => {
+  const file = {id:"owned-book",title:"Book",provider:"assembled",source_name:null,language:"en",pages:180,library_path:"/library/book.cbz"};
+  view(data([book("1", [], {owned:true, files:[file], open_release_id:file.id})], {form:"chapters"}), undefined, true);
+  expect(screen.getByRole("region", {name:"Readable books"})).toBeTruthy();
+});
+
+it("separates recent chapters from ambiguous gaps on a hybrid shelf", () => {
+  view(data([book("1",[chapter("1")])], {hybrid:true,unassigned_chapters:[chapter("2"),chapter("4",{latest:true})]}),undefined,true);
+  expect(screen.getByText("Published volumes")).toBeTruthy();
+  expect(screen.getByText("Latest chapters").parentElement?.textContent).toContain("Chapter 4");
+  expect(screen.getByText("Unassigned chapters").parentElement?.parentElement?.textContent).toContain("Chapter 2");
+});

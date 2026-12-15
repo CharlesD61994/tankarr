@@ -1,3 +1,4 @@
+import { PublicationControls } from "../components/PublicationControls";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { api, type ReaderDiscoveryMatch } from "../api";
 import { SuwayomiManager } from "../components/SuwayomiManager";
@@ -1580,7 +1581,7 @@ export default function SettingsPage() {
           })}
         </nav>
         <div className="settings-content">
-        {activeTab === "general" ? <InterfaceLanguageSection /> : null}
+        {activeTab === "general" ? <><InterfaceLanguageSection /><PublicationControls /></> : null}
         {activeTab === "data" ? <Suspense fallback={<Spinner />}><BackupPanel /></Suspense> : null}
         {SECTIONS.filter((section) => section.group === activeTab).map((section) => (
           <section key={section.title} className="panel settings-section">
