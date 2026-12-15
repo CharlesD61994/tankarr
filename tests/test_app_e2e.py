@@ -1502,3 +1502,45 @@ def test_public_match_review_hides_the_download_reference():
 
     source_review = {"id": 2, "kind": "source", "payload": {"provider_manga_id": "x"}}
     assert _public_match_review(source_review) == source_review
+
+
+def test_volume_cover_api_reports_real_cbz_result(tmp_path: Path):
+    from tests.test_metadata import _add_volume_file, seed
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        library_dir=tmp_path / "library",
+        monitor_enabled=False,
+        metadata_enabled=False,
+        komga_link_enabled=False,
+    )
+    provision_library_identity(settings)
+    app = create_app(settings)
+    database = app.state.database
+    with TestClient(app) as client:
+        seed(database)
+        chapter, path = _add_volume_file(settings, database)
+        url = "/api/manga/manga-1/volumes/1/artwork-upload"
+        cover = png_bytes((1350, 2200), "purple")
+        response = client.post(
+            url, content=cover, headers={"Content-Type": "image/png"}
+        )
+        assert response.status_code == 200
+        library = response.json()["library"]
+        assert library["checked"] == library["embedded"] == 1
+        assert not library["errors"]
+        assert path.with_suffix(".jpg").exists()
+        with zipfile.ZipFile(path) as cbz:
+            assert cbz.read("0-cover.png") == cover
+        assert (
+            database.get_chapter(chapter["id"])["library_sha256"]
+            == validate_cbz(path)["sha256"]
+        )
+        path.write_bytes(b"broken archive")
+        response = client.post(
+            url, content=cover, headers={"Content-Type": "image/png"}
+        )
+        assert response.status_code == 200
+        assert response.json()["library"]["embedded"] == 0
+        assert response.json()["library"]["errors"]
+        assert path.read_bytes() == b"broken archive"

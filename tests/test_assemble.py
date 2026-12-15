@@ -669,3 +669,50 @@ def test_a_whole_mapped_beside_its_own_parts_is_covered_by_them(complete_book):
         "55.2",
         "56",
     ]
+
+
+@pytest.mark.asyncio
+async def test_cover_save_preserves_assembled_book_receipt_and_provenance(
+    complete_book,
+):
+    from tankarr.metadata.service import MetadataService
+    from tests.test_metadata import image_bytes
+
+    database, service, assembler, _paths = complete_book
+    preview = assembler.preview("manga-1", "12")
+    result = await assembler.assemble("manga-1", "12", preview["confirmation_snapshot"])
+    chapter = result["chapter"]
+    book = Path(chapter["library_path"])
+    with zipfile.ZipFile(book) as cbz:
+        story = [cbz.read(name) for name in cbz.namelist() if name != "ComicInfo.xml"]
+        info = ET.fromstring(cbz.read("ComicInfo.xml"))
+    metadata = MetadataService(
+        service.settings,
+        database,
+        None,
+        {},
+        [],
+        library_publisher=service.publish_metadata_to_library,
+    )
+    image = image_bytes((1200, 1800))
+    try:
+        saved = await metadata.upload_volume_artwork("manga-1", "12", image)
+    finally:
+        await metadata.stop()
+    assert not saved["library"]["errors"]
+    assert saved["library"]["embedded"] == 1
+    updated = database.get_chapter(chapter["id"])
+    assert updated["assembled_from"] == chapter["assembled_from"]
+    assert updated["library_sha256"] == sha256(book)
+    assert updated["local_import_sha256"] == service._local_cbz_content_sha256(book)
+    with zipfile.ZipFile(book) as cbz:
+        pages = [cbz.read(name) for name in cbz.namelist() if name != "ComicInfo.xml"]
+        assert pages == [image, *story]
+        after = ET.fromstring(cbz.read("ComicInfo.xml"))
+        assert after.findtext("Notes") == info.findtext("Notes")
+        assert after.findtext("PageCount") == "7"
+    for receipt in database.list_deletion_operations():
+        if receipt["replacement_chapter_id"] == chapter["id"]:
+            assert service._replacement_receipt_path(receipt, organize=False) == book
+    recovery = await service.recover_file_quarantines()
+    assert not recovery["recovery_blocked"]
