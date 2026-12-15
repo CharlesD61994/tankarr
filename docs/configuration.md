@@ -595,3 +595,7 @@ Internal settings and service addresses that rarely need changing.
 | `TANKARR_MANGAUPDATES_API_URL` | `https://api.mangaupdates.com/v1` | Base URL of the MangaUpdates API. Restart required. |
 | `TANKARR_ANILIST_API_URL` | `https://graphql.anilist.co` | AniList GraphQL endpoint. Restart required. |
 | `TANKARR_MYANIMELIST_API_URL` | `https://api.myanimelist.net/v2` | Currently unused: MyAnimeList data is read through the public Jikan API, whose address is fixed. |
+
+### Portable Covers
+
+Optional runtime secret `TANKARR_GOOGLE_BOOKS_API_KEY` is sent only to Google Books via the X-Goog-Api-Key header. Restrict it to Books API. Leave empty to use public quotas.

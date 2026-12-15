@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -11,7 +12,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 from PIL import Image, ImageChops, ImageFilter, ImageStat
@@ -254,7 +255,14 @@ def validate_editions(rows, titles, volume, edition, book):
     ):
         return
     sources = sorted({r["provider"] for r in same})
-    if not book.get("isbn") and len(sources) < 2:
+    if (
+        not book.get("isbn")
+        and len(sources) < 2
+        and not (
+            edition.publisher
+            and any(r.get("confirmed_lookup") and date_key(r["date"]) for r in same)
+        )
+    ):
         return
     for row in same:
         row.update(verified=True, sources=sources)
@@ -326,8 +334,65 @@ def open_edition(b, requested=""):
         ),
         url=f"https://covers.openlibrary.org/b/id/{covers[0]}-L.jpg?default=false"
         if covers and type(covers[0]) is int and covers[0] > 0
+        else f"https://covers.openlibrary.org/b/isbn/{code}-L.jpg?default=false"
+        if code and requested
         else "",
     )
+
+
+def origin(url, *, redirected=False):
+    """An archive URL is only a hop in an Open Library cover request."""
+    parsed = urlsplit(url)
+    paths = {
+        "openlibrary.org": r"/(?:api/books|search\.json|books/OL[0-9]{1,15}M\.json)",
+        "www.googleapis.com": r"/books/v1/volumes",
+        "books.google.com": r"/(?:books/content|books|image)",
+        "books.googleusercontent.com": r"/(?:books/content|books|image|content)",
+        "covers.openlibrary.org": r"/b/(?:id|isbn)/[0-9]+-L\.jpg",
+    }
+    if redirected and re.fullmatch(
+        r"(?:archive\.org|(?:ia|dn)[0-9]{3,8}\.us\.archive\.org)", parsed.netloc
+    ):
+        paths[parsed.netloc] = (
+            r"/(?:download|[0-9]{1,3}/items)/l_covers_([0-9]{4})/l_covers_\1_[0-9]{2}\.zip/[0-9]{10}-L\.jpg"
+        )
+    if (
+        parsed.scheme != "https"
+        or parsed.netloc not in paths
+        or parsed.fragment
+        or not re.fullmatch(paths[parsed.netloc], parsed.path)
+        or any(ord(c) < 33 or c == "\\" for c in url)
+    ):
+        raise ValueError("Unexpected catalogue origin")
+    return parsed.netloc
+
+
+def retry_delay(value):
+    from email.utils import parsedate_to_datetime
+
+    try:
+        if value.strip().isascii() and value.strip().isdigit():
+            return max(1, min(int(value), 2**53))
+        return max(1, parsedate_to_datetime(value).timestamp() - time.time())
+    except (ValueError, TypeError, OverflowError):
+        return 60
+
+
+def describe_error(exc):
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        return f"HTTP {code}" + (
+            {429: " rate limited", 403: " forbidden", 404: " not found"}.get(
+                code, " redirect refused" if 300 <= code < 400 else ""
+            )
+        )
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return "timeout"
+    if isinstance(exc, ValueError) and str(exc).startswith("Provider cooling"):
+        return str(exc)
+    if isinstance(exc, httpx.HTTPError):
+        return "connection failed"
+    return "invalid or oversized response"
 
 
 class Catalogue:
@@ -338,6 +403,82 @@ class Catalogue:
         self.next_request = 0
         self.cooldown = {}
         self.digests = {}
+        self.diagnostics = []
+
+    async def _download(self, url, params):
+        initial = origin(url)
+        metadata = initial in ("www.googleapis.com", "openlibrary.org")
+        visited = set()
+        async with httpx.AsyncClient(
+            timeout=8,
+            follow_redirects=False,
+            headers={
+                "Accept-Encoding": "identity",
+                "User-Agent": "Tankarr/1.0 (https://github.com/Renzodef/tankarr)",
+            },
+        ) as client:
+            for hop in range(5):
+                host = origin(url, redirected=hop > 0)
+                now = time.monotonic()
+                remaining = max(self.cooldown.get(h, 0) for h in (host, initial)) - now
+                if remaining > 0:
+                    raise ValueError(
+                        f"Provider cooling down (HTTP 429, {int(remaining) + 1}s)"
+                    )
+                await asyncio.sleep(max(0, self.next_request - now))
+                self.next_request = time.monotonic() + 1.1
+                headers = {}
+                if host == "www.googleapis.com" and os.getenv(
+                    "TANKARR_GOOGLE_BOOKS_API_KEY"
+                ):
+                    headers["X-Goog-Api-Key"] = os.environ[
+                        "TANKARR_GOOGLE_BOOKS_API_KEY"
+                    ]
+                async with client.stream(
+                    "GET", url, params=params, headers=headers
+                ) as res:
+                    if res.status_code == 429:
+                        until = time.monotonic() + retry_delay(
+                            res.headers.get("Retry-After", "")
+                        )
+                        self.cooldown[host] = self.cooldown[initial] = until
+                    if (
+                        res.is_redirect
+                        and initial == "covers.openlibrary.org"
+                        and hop < 4
+                    ):
+                        next_url = urljoin(
+                            str(res.url), res.headers.get("location", "")
+                        )
+                        try:
+                            target = origin(next_url, redirected=True)
+                        except ValueError:
+                            res.raise_for_status()
+                        if (
+                            target == "covers.openlibrary.org"
+                            or target.endswith(".archive.org")
+                            or target == "archive.org"
+                        ) and next_url not in visited:
+                            visited.add(url)
+                            url, params = next_url, None
+                            continue
+                    res.raise_for_status()
+                    limit = (2 if metadata else 20) * 1024**2
+                    if int(res.headers.get("content-length", "0")) > limit:
+                        raise ValueError("Oversize response")
+                    if res.headers.get("content-encoding", "identity").lower() not in (
+                        "identity",
+                        "gzip",
+                        "deflate",
+                    ):
+                        raise ValueError("Unexpected response encoding")
+                    data = bytearray()
+                    async for chunk in res.aiter_bytes(65536):
+                        if len(data) + len(chunk) > limit:
+                            raise ValueError("Oversize response")
+                        data.extend(chunk)
+                    return bytes(data)
+        raise ValueError("Redirect limit")
 
     async def fetch(self, url, params=None):
         key = (url, str(params))
@@ -346,58 +487,8 @@ class Catalogue:
             if key in self.cache and self.cache[key][0] > now:
                 self.cache.move_to_end(key)
                 return self.cache[key][1]
-            parsed = urlsplit(url)
-            if (
-                parsed.scheme != "https"
-                or parsed.netloc
-                not in {
-                    "books.google.com",
-                    "books.googleusercontent.com",
-                    "www.googleapis.com",
-                    "openlibrary.org",
-                    "covers.openlibrary.org",
-                }
-                or "\\" in url
-            ):
-                raise ValueError("Unexpected catalogue origin")
-            host = parsed.hostname
-            if self.cooldown.get(host, 0) > now:
-                raise ValueError("Provider cooling down")
-            await asyncio.sleep(max(0, self.next_request - now))
-            self.next_request = time.monotonic() + 1.1
-            async with (
-                httpx.AsyncClient(
-                    timeout=10,
-                    follow_redirects=False,
-                    headers={
-                        "Accept-Encoding": "identity",
-                        "User-Agent": "Tankarr/1.0 (https://github.com/Renzodef/tankarr)",
-                    },
-                ) as client,
-                client.stream("GET", url, params=params) as res,
-            ):
-                if res.status_code == 429:
-                    delay = res.headers.get("retry-after", "")
-                    self.cooldown[host] = time.monotonic() + max(
-                        60,
-                        min(int(delay), 86400)
-                        if delay.isdecimal() and len(delay) <= 8
-                        else 60,
-                    )
-                res.raise_for_status()
-                if res.headers.get("content-encoding", "identity") != "identity":
-                    raise ValueError("Unexpected response encoding")
-                limit = (
-                    2 * 1024**2
-                    if host in ("www.googleapis.com", "openlibrary.org")
-                    else 20 * 1024**2
-                )
-                data = bytearray()
-                async for chunk in res.aiter_bytes(65536):
-                    data.extend(chunk)
-                    if len(data) > limit:
-                        raise ValueError("Oversize response")
-            value = bytes(data)
+            async with asyncio.timeout(18):
+                value = await self._download(url, params)
             self.cache[key] = (now + 3600, value)
             self.digests[key] = hashlib.sha256(value).hexdigest()
             while (
@@ -466,7 +557,7 @@ class Catalogue:
                         yield open_edition(b)
 
     async def search(self, titles, volume, edition, book, options):
-        async with self.search_lock, asyncio.timeout(60):
+        async with self.search_lock, asyncio.timeout(100):
             return await self._search(titles, volume, edition, book, options)
 
     async def _search(self, titles, volume, edition, book, options):
@@ -477,13 +568,14 @@ class Catalogue:
                 if isinstance(t, str) and t.strip() and len(t) <= 200
             )
         )
+        self.diagnostics = []
         if not titles:
             return [], []
         reference = isbn13(book.get("isbn"))
         providers = list(dict.fromkeys(options.providers))
         errors = set()
         rows = []
-        seen = set()
+        seen = {}
 
         async def collect(provider, title, code):
             try:
@@ -509,8 +601,10 @@ class Catalogue:
                         row.get("conflict", False),
                     )
                     if key in seen:
+                        if code and row["isbn"] == code:
+                            seen[key]["confirmed_lookup"] = True
                         continue
-                    seen.add(key)
+                    seen[key] = row
                     row.update(
                         provider=provider,
                         digest="",
@@ -528,7 +622,10 @@ class Catalogue:
                 TypeError,
                 AttributeError,
                 IndexError,
-            ):
+            ) as exc:
+                self.diagnostics.append(
+                    f"{provider} · metadata · {describe_error(exc)}"
+                )
                 errors.add(provider)
 
         for provider in providers:
@@ -547,8 +644,16 @@ class Catalogue:
             if len(codes) == 1:
                 code = codes.pop()
                 for provider in providers:
-                    if provider not in errors and not any(
-                        r["isbn"] == code and r["provider"] == provider for r in rows
+                    if provider not in errors and (
+                        not any(
+                            r["isbn"] == code and r["provider"] == provider
+                            for r in rows
+                        )
+                        or (
+                            edition.publisher
+                            and len({r["provider"] for r in rows if r["isbn"] == code})
+                            == 1
+                        )
                     ):
                         await collect(provider, titles[0], code)
         validate_editions(rows, titles, volume, edition, book)
@@ -557,6 +662,13 @@ class Catalogue:
         remaining = 64 * 1024**2
         for row in rows:
             url = row.pop("url")
+            if (
+                not url
+                and row["provider"] == "Open Library"
+                and row["verified"]
+                and row.get("confirmed_lookup")
+            ):
+                url = f"https://covers.openlibrary.org/b/isbn/{row['isbn']}-L.jpg?default=false"
             if not url or budget <= 0 or remaining < 20 * 1024**2:
                 continue
             budget -= 1
@@ -574,7 +686,11 @@ class Catalogue:
                 httpx.HTTPError,
                 Image.DecompressionBombError,
                 SyntaxError,
-            ):
+            ) as exc:
+                row["image_error"] = describe_error(exc)
+                self.diagnostics.append(
+                    f"{row['provider']} · image · {describe_error(exc)}"
+                )
                 errors.add(row["provider"])
         rows.sort(
             key=lambda r: (

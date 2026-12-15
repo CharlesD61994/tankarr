@@ -27,7 +27,13 @@ from tankarr.cover_search import (
 from tankarr.portable import edit, owned, save_original
 
 logger = logging.getLogger(__name__)
-RETRYABLE = ("missing", "provider unavailable", "failed", "image unavailable")
+RETRYABLE = (
+    "missing",
+    "rate limited",
+    "provider unavailable",
+    "failed",
+    "image unavailable",
+)
 REVIEW = "review edition or quality"
 
 
@@ -134,6 +140,11 @@ class Covers:
         ]
         book = self.reference(mid, vol)
         rows, errors = await self.catalogue.search(titles, vol, edition, book, options)
+        self.service.assert_mutations_allowed()
+        self.db.save_setting(
+            f"covers.check.{mid}.{vol}",
+            json.dumps(dict(time=int(time.time()), errors=self.catalogue.diagnostics)),
+        )
         if self.snapshot(mid, vol) != snapshot:
             raise ValueError("Edition changed during search")
         proof = next((r for r in rows if r["verified"]), None)
@@ -275,15 +286,17 @@ class Covers:
             if not options.providers:
                 return "disabled"
             snapshot = self.snapshot(mid, vol)
-            async with asyncio.timeout(40):
+            async with asyncio.timeout(105):
                 rows, errors = await self.search(mid, vol)
             choice = best(rows)
             if not choice:
                 verified = [r for r in rows if r["verified"]]
                 if verified and not any(r["level"] for r in verified):
                     return "image unavailable"
-                if rows and not errors:
+                if rows:
                     return REVIEW
+                if any("429" in e for e in self.catalogue.diagnostics):
+                    return "rate limited"
                 return "provider unavailable" if errors else "missing"
             digest = choice["digest"]
         path = None
@@ -646,7 +659,9 @@ def register_covers(app, service, metadata, validate):
                 return await asyncio.to_thread(covers.state, mid, vol)
             if action == "search":
                 rows, errors = await covers.search(mid, vol)
-                return dict(rows=rows, errors=errors)
+                return dict(
+                    rows=rows, errors=errors, diagnostics=covers.catalogue.diagnostics
+                )
             if (
                 action == "select"
                 and (mid, vol, body.get("digest")) not in covers.previews
@@ -656,10 +671,47 @@ def register_covers(app, service, metadata, validate):
                 )
             status = await covers.apply(mid, vol, action, body.get("digest"))
             covers.db.save_setting(f"covers.last.{mid}.{vol}", status)
-            return {"status": status}
+            return {
+                "status": status,
+                "diagnostics": covers.catalogue.diagnostics if action == "auto" else [],
+            }
         except TimeoutError as exc:
             raise HTTPException(504, "Catalogue search timed out") from exc
-        except (KeyError, ValueError, TypeError, OSError, zipfile.BadZipFile) as exc:
+        except PermissionError as exc:
+            raise HTTPException(
+                409, "Write permission denied. Check the library and config UID/GID."
+            ) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                409, "Archive or poster missing. Choose or upload an original first."
+            ) from exc
+        except zipfile.BadZipFile as exc:
+            raise HTTPException(409, "Archive validation failed (ZIP or CRC).") from exc
+        except ValueError as exc:
+            reason = str(exc)
+            if reason in {
+                "Need one managed volume",
+                "Archive differs from ledger",
+                "Book changed",
+                "Missing artwork hash",
+                "Original artwork changed",
+                "Invalid dimensions",
+                "Preview expired. Search again.",
+                "Invalid cover signature",
+                "Cannot safely sort cover first",
+                "Duplicate archive entries",
+                "Invalid page index",
+                "Invalid ComicInfo",
+                "First original page already contains this cover",
+                "Missing ledger or unresolved cover transaction",
+                "Missing original artwork",
+            }:
+                raise HTTPException(409, reason) from exc
+            raise HTTPException(
+                409,
+                "Invalid settings, edition or unsupported image. Check the file and resolution limits.",
+            ) from exc
+        except (KeyError, TypeError, OSError) as exc:
             raise HTTPException(
                 409,
                 "Check edition settings, managed book, archive integrity and cached artwork.",
