@@ -265,7 +265,7 @@ async def test_discover_through_assembly(mode, complete_book, tmp_path, monkeypa
     assert state["discovery"]["sources"] == ["Google Books", "Open Library"]
     assert state["embedded"]["verified"] and new.summary(mid)["12"]["verified"]
     await covers.search(mid, "12")
-    assert calls[-2:] == [("Google Books", ISBN), ("Open Library", ISBN)]
+    assert calls[-2:] == [("Google Books", ""), ("Open Library", "")]
 
 
 async def test_retry_survives_restart_expires_and_is_bounded(
@@ -410,3 +410,91 @@ def test_open_library_first_edition_label():
                 languages=[{"key": "/languages/eng"}])
     assert not open_edition(data, "9781569319000")["conflict"]
     assert open_edition({**data, "edition_name": "Deluxe"}, "9781569319000")["conflict"]
+
+
+@pytest.mark.asyncio
+async def test_naruto_discovery_remains_stable_after_isbn_is_saved(monkeypatch):
+    """Reproduce the different title and ISBN results observed on the VPS."""
+    cat = Catalogue()
+    code = "9781569319000"
+    calls = []
+    google = dict(title="Naruto, Vol. 1", isbn=code, publisher="VIZ Media LLC",
+                  language="en", date="2003-08-16", url="")
+    library = dict(title="Naruto, Vol. 1", isbn=code, publisher="VIZ Media LLC",
+                   language="eng", date="August 6, 2003", url="fixture", conflict=False)
+
+    async def catalogue(provider, title, volume, isbn):
+        calls.append((provider, isbn))
+        if not isbn:
+            yield dict(google if provider == "Google Books" else library)
+        elif provider == "Google Books":
+            yield dict(google)
+            yield {**google, "title": "Naruto", "date": "2003-07-09"}
+            yield {**google, "title": "Naruto: The new opponents",
+                   "publisher": "", "date": "2003"}
+            yield {**google, "date": "2003-07-09"}
+        else:
+            yield {**library, "title": "Naruto, Vol. 1 The tests of the Ninja",
+                   "publisher": "VIZ", "date": "2014"}
+
+    async def fetch(url):
+        assert url == "fixture"
+        return picture(343, 500)
+
+    monkeypatch.setattr(cat, "records", catalogue)
+    monkeypatch.setattr(cat, "fetch", fetch)
+    edition = Edition(publisher="VIZ Media")
+    for book in ({}, {"isbn": code, "publisher": "VIZ Media", "release_date": "2003-08"}):
+        rows, errors = await cat.search(["Naruto"], "1", edition, book, Options())
+        assert not errors and len(rows) == 2
+        assert all(r["verified"] and r["isbn"] == code for r in rows)
+        assert all(r.get("verification_warning") for r in rows)
+        assert next(r for r in rows if r["provider"] == "Open Library")["width"] == 343
+        assert not best(rows)  # Reference image is not eligible for replacement.
+    assert calls == [("Google Books", ""), ("Open Library", "")] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict", [False, True])
+async def test_known_isbn_title_search_falls_back_without_hiding_conflicts(monkeypatch, conflict):
+    cat = Catalogue()
+    code = "9781569319000"
+    calls = []
+    good = dict(title="Naruto Vol. 1", isbn=code, publisher="VIZ Media",
+                language="en", date="2003-08-16", url="")
+
+    async def catalogue(provider, title, volume, isbn):
+        calls.append((provider, title, isbn))
+        if provider == "Google Books":
+            yield dict(good)
+            if conflict:
+                yield {**good, "title": "Naruto Vol. 2"}
+        elif isbn:
+            yield {**good, "publisher": "VIZ", "language": "eng"}
+
+    monkeypatch.setattr(cat, "records", catalogue)
+    rows, errors = await cat.search(["Naruto"], "1", Edition(publisher="VIZ Media"),
+                                    {"isbn": code}, Options())
+    assert not errors
+    assert calls == [("Google Books", "Naruto", ""),
+                     ("Open Library", "Naruto", ""),
+                     ("Open Library", "Naruto", code)]
+    assert any(r["verified"] for r in rows) == (not conflict)
+
+
+@pytest.mark.asyncio
+async def test_title_search_does_not_stop_at_another_isbn(monkeypatch):
+    cat = Catalogue()
+    code = "9781569319000"
+    calls = []
+
+    async def catalogue(provider, title, volume, isbn):
+        calls.append((title, isbn))
+        yield dict(title=title + " Vol. 1", publisher="VIZ Media", language="en",
+                   date="2003", isbn=code if title == "Naruto" else "9781569319017", url="")
+
+    monkeypatch.setattr(cat, "records", catalogue)
+    rows, errors = await cat.search(["Alias", "Naruto"], "1", Edition(publisher="VIZ Media"),
+                                    {"isbn": code}, Options(providers=["Google Books"]))
+    assert not errors and calls == [("Alias", ""), ("Naruto", "")]
+    assert [r["isbn"] for r in rows if r["verified"]] == [code]

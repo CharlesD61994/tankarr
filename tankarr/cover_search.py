@@ -151,6 +151,7 @@ def isbn13(value):
 
 # Canonical aliases only for English publishing imprints, not fuzzy substrings.
 PUBLISHERS = {
+    "viz": "VIZ Media",
     "viz media": "VIZ Media",
     "viz media llc": "VIZ Media",
     "kodansha comics": "Kodansha Comics",
@@ -830,17 +831,31 @@ class Catalogue:
                 )
                 errors.add(provider)
 
+        def has_matching_title(provider):
+            return any(
+                r["provider"] == provider
+                and (not reference or r["isbn"] == reference)
+                and describes(r, titles, volume, edition, book)
+                for r in rows
+            )
+
+        # A known ISBN is a constraint, not a reason to abandon a more
+        # specific title/volume query. Broad ISBN endpoints can return
+        # unrelated or incomplete notices and inconsistent reprint dates.
+        # Keep title search stable across initial discovery and later checks.
         for provider in providers:
-            if provider == PRH and not reference:
-                continue  # ISBN-only; query after a unique catalogue match.
-            for title in titles[: 1 if reference else 3]:
-                await collect(provider, title, reference)
-                if provider in errors or any(
-                    r["provider"] == provider
-                    and describes(r, titles, volume, edition, book)
-                    for r in rows
-                ):
+            if provider == PRH:
+                if reference:
+                    await collect(provider, titles[0], reference)
+                continue  # Publisher API is ISBN-only.
+            for title in titles[:3]:
+                await collect(provider, title, "")
+                if provider in errors or has_matching_title(provider):
                     break
+            # Exact ISBN lookup is still useful when a provider cannot
+            # identify the requested edition using title and volume.
+            if reference and provider not in errors and not has_matching_title(provider):
+                await collect(provider, titles[0], reference)
         if not reference:
             codes = {
                 r["isbn"] for r in rows if describes(r, titles, volume, edition, book)

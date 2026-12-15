@@ -33,6 +33,8 @@ async def test_naruto_fallback(monkeypatch, mirror):
             return httpx.Response(429, headers={"Retry-After": "3600"})
         assert "x-goog-api-key" not in request.headers
         if request.url.host == "openlibrary.org":
+            if request.url.path == "/search.json":
+                return httpx.Response(200, json={"docs": []})
             return httpx.Response(
                 200,
                 json={
@@ -68,7 +70,8 @@ async def test_naruto_fallback(monkeypatch, mirror):
         assert best(rows)["width"] == 902 and cat.image(best(rows)["digest"]) == image
     assert calls == [
         "www.googleapis.com",
-        "openlibrary.org",
+        "openlibrary.org",  # title search
+        "openlibrary.org",  # ISBN fallback
         "covers.openlibrary.org",
         "archive.org",
         httpx.URL(mirror).host,

@@ -260,6 +260,8 @@ async def test_provider_details(monkeypatch):
                     ]
                 }
             ).encode()
+        if "search.json" in url:
+            return b'{"docs":[]}'
         if "api/books" in url:
             return json.dumps(
                 {
