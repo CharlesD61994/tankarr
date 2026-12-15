@@ -29,7 +29,7 @@ class Options(BaseModel):
     retry_limit: int = Field(3, ge=1, le=20)
     publisher: str = Field("", max_length=120)
     language: Literal["en"] = "en"
-    providers: list[Literal["Google Books", "Open Library"]] = [
+    providers: list[Literal["Google Books", "Open Library", "Penguin Random House"]] = [
         "Google Books",
         "Open Library",
     ]
@@ -162,6 +162,7 @@ PUBLISHERS = {
     "seven seas entertainment llc": "Seven Seas Entertainment",
     "dark horse comics": "Dark Horse Comics",
     "dark horse manga": "Dark Horse Comics",
+    "dark horse books": "Dark Horse Comics",
     "square enix manga books": "Square Enix Manga & Books",
 }
 
@@ -361,12 +362,65 @@ def open_edition(b, requested=""):
     )
 
 
+PRH = "Penguin Random House"
+PRH_API = "https://api.penguinrandomhouse.com/resources/v2/title/domains/PRH.US/titles/"
+PRH_IMAGES = "https://images.randomhouse.com/cover/m/"
+
+
+def prh_record(data, code):
+    """Parse the ISBN-specific publisher record, never infer language or title."""
+    if isinstance(data, dict) and "data" in data:
+        if data.get("status") not in (None, "ok") or data.get("error"):
+            raise ValueError("Publisher returned an error")
+        data = data["data"]
+        if isinstance(data, dict) and isinstance(data.get("title"), dict):
+            data = data["title"]
+        elif isinstance(data, dict) and isinstance(data.get("titles"), list):
+            records = data["titles"]
+            if len(records) != 1:
+                raise ValueError("Publisher returned ambiguous ISBN records")
+            data = records[0]
+    if not isinstance(data, dict) or isbn13(data.get("isbn")) != code:
+        raise ValueError("Publisher ISBN mismatch")
+    imprint = data.get("imprint") or {}
+    title = " ".join(
+        part
+        for part in (data.get("title"), data.get("subtitle"))
+        if isinstance(part, str) and part.strip()
+    )
+    language = data.get("language")
+    if language == "E":
+        language = "en"
+    # The image URL is constructed from the verified ISBN, never from an
+    # arbitrary API-provided link. The native large JPEG is not upscaled.
+    icon = any(
+        isinstance(link, dict)
+        and link.get("rel") == "icon"
+        and link.get("href") == "https://images.randomhouse.com/cover/" + code
+        for link in (data.get("_links") or [])
+    )
+    return dict(
+        title=title,
+        publisher=data.get("consumerImprint") or imprint.get("description") or "",
+        language=language if isinstance(language, str) else "",
+        date=data.get("onsale") or "",
+        isbn=code,
+        url=(
+            PRH_IMAGES + code + "?alt=none"
+            if icon and data.get("hasCoverImage") is not False
+            else ""
+        ),
+    )
+
+
 def origin(url, *, redirected=False):
     """An archive URL is only a hop in an Open Library cover request."""
     parsed = urlsplit(url)
     paths = {
         "openlibrary.org": r"/(?:api/books|search\.json|books/OL[0-9]{1,15}M\.json)",
         "www.googleapis.com": r"/books/v1/volumes",
+        "api.penguinrandomhouse.com": r"/resources/v2/title/domains/PRH\.US/titles/97[89][0-9]{10}",
+        "images.randomhouse.com": r"/cover/m/97[89][0-9]{10}",
         "books.google.com": r"/(?:books/content|books|image)",
         "books.googleusercontent.com": r"/(?:books/content|books|image|content)",
         "covers.openlibrary.org": r"/b/(?:id|isbn)/[0-9]+-L\.jpg",
@@ -450,6 +504,8 @@ def describe_error(exc):
         return "timeout"
     if isinstance(exc, ValueError) and str(exc).startswith("Provider cooling"):
         return str(exc)
+    if isinstance(exc, ValueError) and str(exc) == "Publisher API key not configured":
+        return str(exc)
     if isinstance(exc, httpx.HTTPError):
         return "connection failed"
     return "invalid or oversized response"
@@ -459,6 +515,7 @@ class Catalogue:
     def __init__(self, api_key=None, database=None):
         self.database = database
         self.api_key = api_key or os.getenv("TANKARR_GOOGLE_BOOKS_API_KEY")
+        self.prh_key = os.getenv("TANKARR_PRH_API_KEY")
         self.cache = OrderedDict()
         self.search_lock = asyncio.Lock()
         self.lock = asyncio.Lock()
@@ -469,7 +526,11 @@ class Catalogue:
 
     async def _download(self, url, params):
         initial = origin(url)
-        metadata = initial in ("www.googleapis.com", "openlibrary.org")
+        metadata = initial in (
+            "www.googleapis.com",
+            "openlibrary.org",
+            "api.penguinrandomhouse.com",
+        )
         visited = set()
         async with httpx.AsyncClient(
             timeout=8,
@@ -573,7 +634,22 @@ class Catalogue:
 
     async def records(self, provider, title, volume, isbn):
         query = f"isbn:{isbn}" if isbn else f'"{title}" "Vol. {volume}"'
-        if provider == "Google Books":
+        if provider == PRH:
+            if not self.prh_key:
+                raise ValueError("Publisher API key not configured")
+            code = isbn13(isbn)
+            if not code:
+                return
+            try:
+                data = json.loads(
+                    await self.fetch(PRH_API + code, {"api_key": self.prh_key})
+                )
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:
+                    return
+                raise
+            yield prh_record(data, code)
+        elif provider == "Google Books":
             data = json.loads(
                 await self.fetch(
                     "https://www.googleapis.com/books/v1/volumes",
@@ -594,7 +670,7 @@ class Catalogue:
                     ),
                     url=google_url(b.get("imageLinks") or {}),
                 )
-        elif isbn:
+        elif provider == "Open Library" and isbn:
             key = "ISBN:" + isbn
             data = json.loads(
                 await self.fetch(
@@ -605,7 +681,7 @@ class Catalogue:
             b = data.get(key, {}).get("details")
             if b:
                 yield open_edition(b, isbn)
-        else:
+        elif provider == "Open Library":
             data = json.loads(
                 await self.fetch(
                     "https://openlibrary.org/search.json",
@@ -709,6 +785,8 @@ class Catalogue:
                 errors.add(provider)
 
         for provider in providers:
+            if provider == PRH and not reference:
+                continue  # ISBN-only; query after a unique catalogue match.
             for title in titles[: 1 if reference else 3]:
                 await collect(provider, title, reference)
                 if provider in errors or any(

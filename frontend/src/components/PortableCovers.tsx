@@ -395,6 +395,11 @@ export function SeriesCovers({ id, choose, refresh, dialogOpen = false }: {
               {[
                 "Google Books,Open Library",
                 "Open Library,Google Books",
+                "Open Library,Penguin Random House,Google Books",
+                "Penguin Random House,Open Library,Google Books",
+                "Open Library,Penguin Random House",
+                "Google Books,Penguin Random House",
+                "Penguin Random House",
                 "Google Books",
                 "Open Library",
                 "",
@@ -405,6 +410,7 @@ export function SeriesCovers({ id, choose, refresh, dialogOpen = false }: {
               ))}
             </select>
           </label>
+          <p className="muted small">Penguin Random House is optional and uses an exact ISBN. Configure TANKARR_PRH_API_KEY on the server before enabling it. No key is entered here.</p>
           {(["minimum", "recommended", "preferred"] as const).map((k) => (
             <div key={k} className="cover-resolution">
               {k} (px)

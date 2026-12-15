@@ -46,3 +46,31 @@ L’entrée `000000.jpg`, PNG ou WebP doit précéder les images originales. Les
 Avant le remplacement, le temporaire est relu, contrôlé par CRC, XML, SHA et marque. Les écritures sont synchronisées sur disque. Un journal SQLite référence les empreintes attendues et les liens de secours du CBZ et du JPG. Le nouvel état et la décision sont validés dans la même transaction. Au redémarrage, la récupération précède la réorganisation. Une version non validée est annulée, une version validée conservée. Une troisième empreinte inattendue bloque la reprise. Arrêter alors l’instance, conserver /config, les livres et tous les fichiers cachés, contrôler les montages et restaurer un instantané cohérent si nécessaire. Les anciens fichiers de secours sans journal de la phase 1 nécessitent un diagnostic manuel.
 
 Le chemin et l’identifiant Tankarr sont conservés et le signet local est décalé d’une page. Komga reçoit les notifications habituelles. Le comportement de Komga, Komic, Kavita et des lecteurs indépendants dépend de leur ordre de tri, de leurs priorités entre affiche et première page, de leur cache et de leurs propres signets. Vérifier sur une copie. Aucune écriture directe dans leur base.
+
+
+## Fournisseur éditorial facultatif : Penguin Random House (expérimental)
+
+L'intégration utilise l'API Enhanced PRH par ISBN exact, puis le JPEG de grand
+format natif du serveur d'images (sans paramètre d'agrandissement). Elle est
+désactivée par défaut. Les mêmes contrôles de titre, langue, édition, ISBN et
+qualité restent applicables ; aucune couverture n'est certifiée par la seule
+présence d'un ISBN. L'API réelle n'a pas encore été validée avec une clé active.
+
+1. Demander une clé personnelle sur https://developer.penguinrandomhouse.com/
+   et vérifier que les modalités autorisent l'usage et la conservation souhaités.
+2. Ajouter la variable secrète d'exécution `TANKARR_PRH_API_KEY` dans Coolify.
+   Ne pas l'ajouter au dépôt, aux arguments de build ou aux journaux.
+3. Redéployer puis choisir une combinaison de fournisseurs incluant
+   Penguin Random House dans Official volume covers et enregistrer.
+4. Tester un seul tome avec un ISBN vérifié avant un traitement en lot.
+
+Sans ISBN connu, le fournisseur attend une correspondance unique issue des
+autres catalogues. Sans clé, les fournisseurs historiques restent utilisables.
+Les quotas, HTTPS, limites de taille et refus de redirection restent actifs.
+Ne pas utiliser des clés publiques ou tierces. Une image accessible ne confère
+pas de droit de redistribution.
+
+Documentation : https://developer.penguinrandomhouse.com/docs/read/enhanced_prh_api/resources/Title
+et https://developer.penguinrandomhouse.com/docs/read/enhanced_prh_api/concepts/Images .
+Les flux Simon & Schuster nécessitent une autorisation adaptée : aucun scraper
+n'est inclus.

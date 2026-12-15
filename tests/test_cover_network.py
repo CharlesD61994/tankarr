@@ -358,3 +358,116 @@ async def test_wrong_series_volume_language_and_edition_skip_image_requests(monk
     assert rows[0]["title"] == "Naruto Vol. 2" and rows[0]["relevant"]
     assert not rows[0]["verified"]
     assert all(not r["relevant"] and not r["digest"] for r in rows[1:])
+
+
+@pytest.mark.asyncio
+async def test_prh_exact_isbn_and_native_large_cover(monkeypatch):
+    from tankarr.cover_search import PRH, PRH_API, PRH_IMAGES
+
+    code = "9781593070205"
+    monkeypatch.setenv("TANKARR_PRH_API_KEY", "private-test-key")
+    cat = Catalogue()
+    image = picture(1300, 1960)
+    calls = []
+    monkeypatch.setattr("tankarr.cover_search.watermark_warning", lambda _: None)
+
+    def respond(request):
+        cat.next_request = 0
+        calls.append(request.url.host)
+        if request.url.host == "api.penguinrandomhouse.com":
+            assert str(request.url).split("?")[0] == PRH_API + code
+            assert request.url.params["api_key"] == "private-test-key"
+            return httpx.Response(
+                200,
+                json={
+                    "status": "ok",
+                    "data": {
+                        "title": {
+                            "isbn": int(code),
+                            "title": "Berserk Volume 1",
+                            "language": "E",
+                            "consumerImprint": "Dark Horse Manga",
+                            "onsale": "2003-11-04",
+                            "_links": [
+                                {
+                                    "rel": "icon",
+                                    "href": "https://images.randomhouse.com/cover/" + code,
+                                }
+                            ],
+                        }
+                    },
+                },
+            )
+        assert str(request.url) == PRH_IMAGES + code + "?alt=none"
+        assert "api_key" not in request.url.params
+        return httpx.Response(200, content=image)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: client(transport=httpx.MockTransport(respond), **kw),
+    )
+    rows, errors = await cat.search(
+        ["Berserk"],
+        "1",
+        Edition(publisher="Dark Horse Comics"),
+        {"isbn": code},
+        Options(providers=[PRH]),
+    )
+    assert not errors
+    assert best(rows)["width"] == 1300
+    assert cat.image(best(rows)["digest"]) == image
+    assert calls == ["api.penguinrandomhouse.com", "images.randomhouse.com"]
+
+
+@pytest.mark.asyncio
+async def test_prh_missing_key_never_makes_request(monkeypatch):
+    from tankarr.cover_search import PRH
+
+    monkeypatch.delenv("TANKARR_PRH_API_KEY", raising=False)
+    cat = Catalogue()
+
+    async def fetch(*args):
+        pytest.fail("No request without a configured key")
+
+    monkeypatch.setattr(cat, "fetch", fetch)
+    rows, errors = await cat.search(
+        ["Berserk"],
+        "1",
+        Edition(),
+        {"isbn": "9781593070205"},
+        Options(providers=[PRH]),
+    )
+    assert not rows and errors == [PRH]
+    assert "Publisher API key not configured" in cat.diagnostics[0]
+
+
+def test_prh_never_uses_arbitrary_image_url():
+    from tankarr.cover_search import prh_record
+
+    code = "9781593070205"
+    data = {
+        "isbn": code,
+        "title": "Berserk Volume 1",
+        "language": "E",
+        "_links": [{"rel": "icon", "href": "https://127.0.0.1/cover/" + code}],
+    }
+    assert not prh_record(data, code)["url"]
+    with pytest.raises(ValueError, match="ISBN"):
+        prh_record(data, ISBN)
+    for url in [
+        "https://images.randomhouse.com.evil.test/cover/m/" + code,
+        "https://images.randomhouse.com/cover/m/../" + code,
+        "https://api.penguinrandomhouse.com/other/" + code,
+        "http://images.randomhouse.com/cover/m/" + code,
+    ]:
+        with pytest.raises(ValueError):
+            origin(url)
+
+
+def test_prh_envelope_rejects_multiple_records():
+    from tankarr.cover_search import prh_record
+
+    with pytest.raises(ValueError, match="ambiguous"):
+        prh_record({"status": "ok", "data": {"titles": [{}, {}]}}, ISBN)
