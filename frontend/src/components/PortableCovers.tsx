@@ -5,6 +5,7 @@ import { serverUrl } from "../serverUrl";
 type Candidate = {
   digest: string;
   image_error?: string;
+  verification_error?: string;
   title: string;
   provider: string;
   publisher: string;
@@ -219,6 +220,7 @@ export function BookCovers({
               <br />
               {r.digest ? <>{r.width} × {r.height} · {r.format} · {r.size.toLocaleString()} B
                 · {r.quality} {r.defects.join(", ")}</> : r.image_error ?? "Metadata only"}
+              {r.relevant !== false && r.verification_error && <p className="muted small">{r.verification_error}</p>}
               {r.relevant !== false && !r.verified && r.isbn && (
                 <button className="btn" type="button" onClick={() => setIsbn(r.isbn)}>
                   Copy ISBN to reference

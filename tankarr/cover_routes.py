@@ -424,10 +424,14 @@ class Covers:
                 if verified and not any(r["level"] for r in verified):
                     return "image unavailable"
                 if rows:
-                    if not verified and any(
-                        r.get("kind") != self.profile(mid).kind
-                        or r.get("language") not in ("en", "eng")
-                        for r in rows
+                    if (
+                        not verified
+                        and not any(r.get("relevant") for r in rows)
+                        and any(
+                            r.get("kind") != self.profile(mid).kind
+                            or r.get("language") not in ("en", "eng")
+                            for r in rows
+                        )
                     ):
                         return "Wrong edition"
                     return REVIEW

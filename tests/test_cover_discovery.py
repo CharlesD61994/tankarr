@@ -342,3 +342,15 @@ async def test_throttle_and_redirect_are_not_followed(monkeypatch):
     with pytest.raises(httpx.HTTPStatusError):
         await cat.fetch("https://books.google.com/image")
     assert calls == ["openlibrary.org", "books.google.com"]
+
+
+def test_conflicting_same_isbn_dates_are_explained():
+    rows = records()
+    rows[0]["date"] = "2025-05-06"
+    rows[1]["date"] = "May 16, 2025"
+    validate_editions(rows, ["Example"], "12", Edition(), {})
+    assert all(not r["verified"] for r in rows)
+    assert all(
+        r["verification_error"] == "Catalogue publication dates disagree"
+        for r in rows
+    )

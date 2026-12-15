@@ -244,23 +244,37 @@ def validate_editions(rows, titles, volume, edition, book):
     """Resolve before downloading. Low quality or missing images cannot hide a conflict."""
     reference = isbn13(book.get("isbn"))
     candidates = []
+
+    def explain(records, reason):
+        for record in records:
+            record["verification_error"] = reason
+
     for row in rows:
         row.update(verified=False, sources=[])
+        row.pop("verification_error", None)
         if describes(row, titles, volume, edition, book):
             candidates.append(row)
+        elif matches_identity(row, titles, volume, edition):
+            row["verification_error"] = (
+                "Publisher, ISBN, publication date or edition evidence does not match"
+            )
     if book.get("isbn") and not reference:
+        explain(candidates, "Invalid reference ISBN")
         return
     if not reference:
         if len({r["isbn"] for r in candidates}) != 1:
+            explain(candidates, "No unique edition ISBN")
             return
         reference = candidates[0]["isbn"]
     same = [r for r in rows if r["isbn"] == reference]
-    if (
-        not same
-        or any(r not in candidates for r in same)
-        or len({publisher(r["publisher"]) for r in same}) != 1
-        or not compatible_dates(*(r["date"] for r in same))
-    ):
+    if not same or any(r not in candidates for r in same):
+        explain(candidates, "Conflicting metadata for the reference ISBN")
+        return
+    if len({publisher(r["publisher"]) for r in same}) != 1:
+        explain(candidates, "Catalogue publishers disagree")
+        return
+    if not compatible_dates(*(r["date"] for r in same)):
+        explain(candidates, "Catalogue publication dates disagree")
         return
     sources = sorted({r["provider"] for r in same})
     if (
@@ -271,10 +285,13 @@ def validate_editions(rows, titles, volume, edition, book):
             and any(r.get("confirmed_lookup") and date_key(r["date"]) for r in same)
         )
     ):
+        explain(candidates, "Independent edition confirmation required")
         return
+    for row in candidates:
+        if row not in same:
+            row["verification_error"] = "ISBN differs from reference edition"
     for row in same:
         row.update(verified=True, sources=sources)
-
 
 def blockers(row):
     return set(row["defects"]) & {

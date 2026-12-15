@@ -677,3 +677,64 @@ def test_small_reference_never_replaces_existing_cover(book, edition_ok):
         book, options, [{**reference, "verified": False}],
         ["Example"], "12", lambda _: small.getvalue()
     )
+
+
+
+@pytest.mark.asyncio
+async def test_automatic_keeps_high_resolution_original_with_small_reference(
+    complete_book, monkeypatch
+):
+    from PIL import ImageDraw
+
+    db, service, assembler, _ = complete_book
+    mid = "manga-1"
+    result = await assembler.assemble(
+        mid, "12", assembler.preview(mid, "12")["confirmation_snapshot"]
+    )
+    path = Path(result["path"])
+    im = Image.new("RGB", (1200, 1800), "red")
+    draw = ImageDraw.Draw(im)
+    for i in range(20):
+        draw.ellipse(
+            (i * 28, i * 40, 1200 - i * 28, 1800 - i * 40),
+            fill="black" if i % 2 else "white",
+        )
+    full, small = io.BytesIO(), io.BytesIO()
+    im.save(full, "JPEG", quality=95)
+    im.resize((333, 500)).save(small, "JPEG", quality=95)
+    with zipfile.ZipFile(path) as z:
+        items = [(i.filename, z.read(i)) for i in z.infolist()]
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in items:
+            if name == "ComicInfo.xml":
+                data = (
+                    b"<ComicInfo><Series>Example</Series><Number>12</Number>"
+                    b"<LanguageISO>en</LanguageISO><GTIN>"
+                    + ISBN.encode()
+                    + b"</GTIN></ComicInfo>"
+                )
+            else:
+                data = full.getvalue()
+            z.writestr(name, data)
+    before = sha256(path)
+    db.mark_chapter_downloaded(result["chapter"]["id"], path, before)
+    covers = Covers(service, MetadataService(service.settings, db, None, {}, []))
+    reference = {
+        **row(),
+        **inspect_image(small.getvalue(), Options()),
+        "provider": "Open Library",
+        "verified": True,
+        "sources": ["Google Books", "Open Library"],
+    }
+
+    async def search(*args):
+        return [reference], []
+
+    monkeypatch.setattr(covers, "search", search)
+    monkeypatch.setattr(covers.catalogue, "image", lambda _: small.getvalue())
+    assert (
+        await covers.apply(mid, "12", "auto")
+        == "Existing cover retained — higher quality"
+    )
+    assert sha256(path) == before
+    assert covers.state(mid, "12")["embedded"]["verified"]
