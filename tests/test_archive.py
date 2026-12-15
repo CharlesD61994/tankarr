@@ -129,6 +129,7 @@ def _cover_bytes(color: str = "navy") -> bytes:
         ("0000.jpg", "Story", False, True),
         ("0000.jpg", "FrontCover", False, False),
         ("0000-cover.jpg", "", False, False),
+        ("cover.jpg", "", False, False),
         ("0000.png", "", True, False),
     ],
 )

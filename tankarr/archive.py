@@ -17,7 +17,7 @@ from typing import Any
 
 from PIL import Image
 
-from tankarr.comicinfo import build_comic_info, cover_comic_info
+from tankarr.comicinfo import build_comic_info, cover_comic_info, refresh_book_info
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif")
 MAX_COMIC_INFO_BYTES = 2 * 1024**2
@@ -324,17 +324,26 @@ def _rewrite_cbz(
 
 
 def stage_volume_cover(
-    path: Path, partial: Path, image: bytes, *, refreshed: bytes | None = None
+    path: Path, partial: Path, image: bytes | None, *, refreshed: bytes | None = None
 ) -> dict[str, Any] | None:
     """Prepare a replacement without touching the source or dropping an uncertain page."""
 
     from tankarr.native_reader import archive_page_names
 
+    snapshot = read_comic_info(path)
+    if image is None:
+        # A poster generated from this very CBZ needs only the metadata
+        # refresh, including any existing page annotations.
+        if refreshed is None:
+            return None
+        comic_info = refresh_book_info(snapshot["comic_info"], refreshed)
+        if comic_info == snapshot["comic_info"]:
+            return None
+        return {**_rewrite_cbz(path, partial, comic_info), "inserted": False}
     with Image.open(BytesIO(image)) as opened:
         suffix = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}[opened.format]
         dimensions = opened.size
         opened.verify()
-    snapshot = read_comic_info(path)
     name = "0-cover" + suffix
     with zipfile.ZipFile(path) as source:
         names = source.namelist()
@@ -345,12 +354,17 @@ def stage_volume_cover(
             or len(set(names)) != len(names)
         ):
             raise ValueError("Ambiguous CBZ page list")
+        # Some imports put cover.jpg first in the ZIP, ahead of numbered
+        # pages that sort before it in a natural-order reader.
+        cover_name = re.compile(r"(?:0+[ _.-]*)?(?:front[ _.-]*)?cover", re.I)
+        page_names = set(pages)
+        physical = next(item for item in names if item in page_names)
+        if physical != pages[0] and cover_name.fullmatch(Path(physical).stem):
+            pages = (physical, *(page for page in pages if page != physical))
         first = pages[0]
         member = source.getinfo(first)
         same = member.file_size == len(image) and source.read(member) == image
-        named = re.fullmatch(
-            r"(?:0+[ _.-]*)?(?:front[ _.-]*)?cover", Path(first).stem, re.I
-        )
+        named = cover_name.fullmatch(Path(first).stem)
         comic_info, replace = cover_comic_info(
             snapshot["comic_info"],
             len(pages),

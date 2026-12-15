@@ -36,6 +36,7 @@ from tankarr.archive import (
     read_comic_info,
     replace_comic_info,
     sha256,
+    stage_volume_cover,
     validate_cbz,
 )
 from tankarr.artwork_urls import series_artwork_url
@@ -90,7 +91,11 @@ from tankarr.providers.base import (
 from tankarr.read_model_cache import cache_now, next_publication
 from tankarr.redaction import redact_secrets
 from tankarr.series_summary import publication_summary
-from tankarr.series_unit import normalize_series_unit, resolve_series_unit
+from tankarr.series_unit import (
+    is_volume_release,
+    normalize_series_unit,
+    resolve_series_unit,
+)
 from tankarr.source_circuit import source_gate_key
 from tankarr.source_ranking import (
     beyond_chapter_limit,
@@ -107,6 +112,7 @@ from tankarr.unit_reconciliation import (
 from tankarr.wanted_recovery import SERIES_SLOT
 
 logger = logging.getLogger(__name__)
+COVER_PENDING = "tankarr:pending-volume-cover"
 PRIMARY_SOURCE_FAILURE_NOTE = "tankarr:primary-source-request-failed"
 
 
@@ -3387,7 +3393,7 @@ class TankarrService:
         """
 
         try:
-            report = await asyncio.to_thread(
+            report = await self._finish_import_thread(
                 self._publish_metadata_to_library_locked, manga_id
             )
         except Exception as exc:  # noqa: BLE001 - labels are best effort
@@ -5344,7 +5350,118 @@ class TankarrService:
             return {"available": False, "reason": str(exc)}
         return {"available": True, "root": str(root)}
 
-    async def publish_metadata_to_library(self, manga_id: str) -> dict[str, Any]:
+    def _recover_volume_cover(self, root: Path) -> None:
+        """SQLite decides which of the two validated files survived a crash."""
+
+        pending = self.database.get_setting(COVER_PENDING)
+        if not pending:
+            return
+        intent = json.loads(pending)
+        chapter = self.database.get_chapter(intent["chapter_id"])
+        path = self._recorded_library_path(chapter["library_path"], root)
+        if path.relative_to(root).as_posix() != intent["path"]:
+            raise UnsafeLibraryPath("Pending cover no longer belongs to this book")
+        token = uuid.UUID(hex=intent["token"]).hex
+        backup = path.with_name(f".tankarr-cover-{token}.rollback")
+        partial = backup.with_suffix(".partial")
+        expected = self._expected_library_digest(chapter)
+        actual = sha256(path)
+        if expected == intent["before"] and actual == intent["after"]:
+            if backup.is_symlink() or sha256(backup) != expected:
+                raise UnsafeLibraryPath("Invalid original file for cover rollback")
+            os.replace(backup, path)
+        elif expected != actual or actual not in (intent["before"], intent["after"]):
+            raise UnsafeLibraryPath("Unexpected book hash during cover recovery")
+        backup.unlink(missing_ok=True)
+        partial.unlink(missing_ok=True)
+        fsync_directory(path.parent)
+        self.database.delete_setting(COVER_PENDING)
+
+    def _embed_volume_cover(
+        self,
+        root: Path,
+        path: Path,
+        chapter: dict[str, Any],
+        image: bytes | None,
+        refreshed: bytes | None,
+    ) -> bool:
+        """Called under the library mutation lock. Keep SQLite writes short."""
+
+        self.assert_mutations_allowed()
+        before = self._expected_library_digest(chapter)
+        identity = self._archive_identity(path)
+        if not before or not identity or chapter["provider"] == ADOPTED_PROVIDER:
+            raise UnsafeLibraryPath(
+                "A tracked, writable CBZ with a verified hash is required"
+            )
+        token = uuid.uuid4().hex
+        backup = path.with_name(f".tankarr-cover-{token}.rollback")
+        partial = backup.with_suffix(".partial")
+        try:
+            result = stage_volume_cover(path, partial, image, refreshed=refreshed)
+            if not result:
+                if refreshed is None and sha256(path) != before:
+                    raise UnsafeLibraryPath("Volume differs from its stored hash")
+                return False
+            staged = self._archive_identity(partial)
+            self._assert_library_paths_not_shared(
+                chapter["manga_id"], {chapter["id"]}, [path]
+            )
+            if sha256(path) != before:
+                raise UnsafeLibraryPath("Volume differs from its stored hash")
+            content = None
+            if chapter["local_import_sha256"]:
+                if (
+                    self._local_cbz_content_sha256(path)
+                    != chapter["local_import_sha256"]
+                ):
+                    raise UnsafeLibraryPath("Volume differs from its page ledger")
+                content = self._local_cbz_content_sha256(partial)
+            # The intent commits before either name changes. On startup an
+            # uncommitted replacement is rolled back, a committed one is kept.
+            intent = {
+                "chapter_id": chapter["id"],
+                "path": path.relative_to(root).as_posix(),
+                "token": token,
+                "before": before,
+                "after": result["sha256"],
+            }
+            with self.database.write_snapshot():
+                if self.database.get_setting(COVER_PENDING):
+                    raise RecoveryBlocked("Pending volume cover recovery")
+                self.database.save_setting(COVER_PENDING, json.dumps(intent))
+            try:
+                try:
+                    os.link(path, backup)
+                except OSError:
+                    # Some network mounts do not implement hard links.
+                    install_atomically(path, backup, expected_sha256=before)
+                fsync_directory(path.parent)
+                with self.database.write_snapshot():
+                    if (
+                        self._archive_identity(path) != identity
+                        or not staged
+                        or self._archive_identity(partial) != staged
+                    ):
+                        raise UnsafeLibraryPath(
+                            "Volume changed during cover publication"
+                        )
+                    os.replace(partial, path)
+                    fsync_directory(path.parent)
+                    self.database.record_volume_cover(chapter, before, result, content)
+            finally:
+                try:
+                    self._recover_volume_cover(root)
+                except Exception:
+                    self._mark_recovery_blocked("Volume cover recovery required")
+                    raise
+            return True
+        finally:
+            partial.unlink(missing_ok=True)
+
+    async def publish_metadata_to_library(
+        self, manga_id: str, *, volume_key: str | None = None
+    ) -> dict[str, Any]:
         """Write enriched portable metadata into managed CBZ files.
 
         Reader applications are intentionally not contacted. They discover the
@@ -5353,8 +5470,8 @@ class TankarrService:
 
         async with self._mutation_lock:
             self.assert_mutations_allowed()
-            return await asyncio.to_thread(
-                self._publish_metadata_to_library_locked, manga_id
+            return await self._finish_import_thread(
+                self._publish_metadata_to_library_locked, manga_id, volume_key
             )
 
     def _metadata_artwork_path(self, record: dict[str, Any] | None) -> Path | None:
@@ -5411,7 +5528,28 @@ class TankarrService:
                 alternate.unlink()
         fsync_directory(destination.parent)
 
-    def _publish_metadata_to_library_locked(self, manga_id: str) -> dict[str, Any]:
+    @staticmethod
+    def _book_cover_bytes(poster: Path, record: dict[str, Any]) -> bytes:
+        from tankarr.metadata.service import MAX_ARTWORK_BYTES
+
+        original = record["data"].get("artwork_original_sha256")
+        source = poster.with_suffix(".original") if original else poster
+        if (
+            source.is_symlink()
+            or not source.is_file()
+            or source.stat().st_size > MAX_ARTWORK_BYTES
+        ):
+            raise UnsafeLibraryPath("Invalid cached volume image")
+        content = source.read_bytes()
+        if hashlib.sha256(content).hexdigest() != (
+            original or record["artwork_sha256"]
+        ):
+            raise ValueError("Cached volume image differs from its hash")
+        return content
+
+    def _publish_metadata_to_library_locked(
+        self, manga_id: str, volume_key: str | None = None
+    ) -> dict[str, Any]:
         manga = self.database.get_manga(manga_id)
         root = self._library_root()
         metadata_record = self.database.get_series_metadata(manga_id)
@@ -5428,45 +5566,65 @@ class TankarrService:
         covers_unchanged = 0
         updated_paths: list[str] = []
         errors: list[dict[str, str]] = []
+        embedded = 0
         for chapter in self.database.list_all_chapters(manga_id):
             if not chapter.get("downloaded") or not chapter.get("library_path"):
                 continue
-            path = self._recorded_library_path(str(chapter["library_path"]), root)
-            if path.suffix.casefold() != ".cbz":
-                errors.append(
-                    {
-                        "chapter_id": str(chapter["id"]),
-                        "error": f"Portable metadata requires CBZ: {path.name}",
-                    }
-                )
+            key = publication_metadata_key(chapter, canonical)
+            book = (
+                is_volume_release(chapter) and chapter["provider"] != ADOPTED_PROVIDER
+            )
+            if volume_key is not None and (key != volume_key or not book):
                 continue
-            series_directories.add(path.parent)
             checked += 1
             try:
-                snapshot = read_comic_info(path)
-                enriched_chapter = dict(chapter)
-                volume_record = volumes.get(
-                    publication_metadata_key(chapter, canonical)
-                )
-                enriched_chapter["metadata"] = (volume_record or {}).get("data", {})
-                comic_info = build_comic_info(
-                    manga, enriched_chapter, int(snapshot["page_count"])
-                )
-                result = replace_comic_info(path, comic_info)
-                if result["changed"]:
-                    self.database.mark_chapter_downloaded(
-                        str(chapter["id"]), path, str(result["sha256"])
-                    )
-                    updated += 1
-                    updated_paths.append(str(path))
+                path = self._recorded_library_path(str(chapter["library_path"]), root)
+                series_directories.add(path.parent)
+                volume_record = volumes.get(key)
+                volume_data = (volume_record or {}).get("data", {})
                 volume_artwork = self._metadata_artwork_path(volume_record)
                 if volume_artwork is not None:
+                    if sha256(volume_artwork) != volume_record["artwork_sha256"]:
+                        raise ValueError("Cached poster differs from its hash")
                     destination = path.with_suffix(".jpg")
                     if self._replace_artwork_sidecar(volume_artwork, destination):
                         book_covers_written += 1
                     else:
                         covers_unchanged += 1
                     self._remove_alternate_sidecars(destination)
+
+                comic_info = None
+                has_page_map = False
+                if volume_key is None:
+                    snapshot = read_comic_info(path)
+                    has_page_map = b"<Pages" in snapshot["comic_info"]
+                    comic_info = build_comic_info(
+                        manga,
+                        {**chapter, "metadata": volume_data},
+                        int(snapshot["page_count"]),
+                    )
+                # "local" is the CBZ's own first page. It may be a story
+                # page and must never be replaced by its normalized thumbnail.
+                if book and (volume_artwork or has_page_map):
+                    image = None
+                    if volume_artwork and volume_data.get("artwork_source") != "local":
+                        image = self._book_cover_bytes(volume_artwork, volume_record)
+                    changed = self._embed_volume_cover(
+                        root, path, chapter, image, comic_info
+                    )
+                    embedded += int(image is not None)
+                elif comic_info is not None:
+                    result = replace_comic_info(path, comic_info)
+                    changed = result["changed"]
+                    if changed:
+                        self.database.mark_chapter_downloaded(
+                            str(chapter["id"]), path, str(result["sha256"])
+                        )
+                else:
+                    continue
+                if changed:
+                    updated += 1
+                    updated_paths.append(str(path))
             except Exception as exc:  # noqa: BLE001 - report one bad book
                 errors.append(
                     {
@@ -5500,6 +5658,7 @@ class TankarrService:
             "covers_written": covers_written,
             "series_covers_written": series_covers_written,
             "book_covers_written": book_covers_written,
+            **({"embedded": embedded} if embedded or volume_key is not None else {}),
             "covers_unchanged": covers_unchanged,
             "errors": errors,
         }
@@ -7996,6 +8155,7 @@ class TankarrService:
                 self.last_deletion_recovery = result
                 return result
 
+            await self._finish_import_thread(self._recover_volume_cover, root)
             rolled_back = 0
             purged = 0
             files_deleted = 0

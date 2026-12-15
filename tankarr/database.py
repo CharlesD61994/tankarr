@@ -7501,6 +7501,66 @@ class Database:
             ).fetchall()
         return [self._decode_chapter(row) for row in rows]
 
+    def record_volume_cover(
+        self,
+        chapter: dict[str, Any],
+        before: str,
+        archive: dict[str, Any],
+        content_sha256: str | None,
+    ) -> None:
+        """Advance the existing file ledgers in the caller's write snapshot."""
+
+        chapter_id = chapter["id"]
+        digest = archive["sha256"]
+        with self.connect() as connection:
+            changed = connection.execute(
+                """
+                UPDATE chapter_release
+                SET library_sha256=?, local_import_sha256=?, pages=?, updated_at=?
+                WHERE id=? AND downloaded=1 AND provider<>? AND library_path=?
+                    AND library_sha256 IS ? AND local_import_sha256 IS ?
+                """,
+                (
+                    digest,
+                    content_sha256,
+                    archive["page_count"],
+                    utc_now(),
+                    chapter_id,
+                    ADOPTED_PROVIDER,
+                    chapter["library_path"],
+                    chapter["library_sha256"],
+                    chapter["local_import_sha256"],
+                ),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("Volume ledger changed during cover publication")
+            # Only receipts still bound to these exact bytes can follow the change.
+            connection.execute(
+                """UPDATE deletion_operation SET replacement_sha256=?
+                   WHERE replacement_chapter_id=? AND replacement_sha256=?""",
+                (digest, chapter_id, before),
+            )
+            connection.execute(
+                """UPDATE download_job SET language_evidence_json=json_set(
+                     language_evidence_json, '$.archive.sha256', ?,
+                     '$.archive.size', ?, '$.archive.page_count', ?)
+                   WHERE chapter_id=? AND json_valid(language_evidence_json)
+                     AND json_extract(language_evidence_json, '$.archive.sha256')=?""",
+                (digest, archive["size"], archive["page_count"], chapter_id, before),
+            )
+            if archive["inserted"]:
+                connection.execute(
+                    "UPDATE reader_bookmark SET page_index=page_index+1 WHERE chapter_id=?",
+                    (chapter_id,),
+                )
+            connection.execute(
+                "DELETE FROM page_quality WHERE chapter_id=?", (chapter_id,)
+            )
+            connection.execute(
+                "DELETE FROM chapter_content_alignment WHERE manga_id=? AND book_sha256=?",
+                (chapter["manga_id"], before),
+            )
+
     def chapter_archive_sha256(self, chapter_id: str) -> str | None:
         """Return the newest valid hash persisted by a completed import job."""
 

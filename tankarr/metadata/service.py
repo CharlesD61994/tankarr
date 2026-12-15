@@ -524,26 +524,7 @@ class ArtworkStore:
         directory = self.root / directory_name
         directory.mkdir(parents=True, exist_ok=True)
         destination = directory / file_name
-        digest = hashlib.sha256(content).hexdigest()
-        if (
-            not destination.is_file()
-            or hashlib.sha256(destination.read_bytes()).hexdigest() != digest
-        ):
-            temporary_name: str | None = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    dir=directory,
-                    prefix=f".{file_name}.",
-                    delete=False,
-                ) as handle:
-                    temporary_name = handle.name
-                    handle.write(content)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                Path(temporary_name).replace(destination)
-            finally:
-                if temporary_name:
-                    Path(temporary_name).unlink(missing_ok=True)
+        digest = self._write_cached_image(destination, content)
         stem = destination.stem
         for old_suffix in (*READER_ARTWORK_SUFFIXES, ".gif", ".avif"):
             alternate = destination.with_name(f"{stem}{old_suffix}")
@@ -562,6 +543,44 @@ class ArtworkStore:
             "detail_stddev": float(prepared["detail_stddev"]),
             "normalization_version": ARTWORK_NORMALIZATION_VERSION,
         }
+
+    @staticmethod
+    def _write_cached_image(destination: Path, content: bytes) -> str:
+        digest = hashlib.sha256(content).hexdigest()
+        if (
+            not destination.is_file()
+            or hashlib.sha256(destination.read_bytes()).hexdigest() != digest
+        ):
+            temporary_name: str | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    dir=destination.parent,
+                    prefix=f".{destination.name}.",
+                    delete=False,
+                ) as handle:
+                    temporary_name = handle.name
+                    handle.write(content)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                Path(temporary_name).replace(destination)
+            finally:
+                if temporary_name:
+                    Path(temporary_name).unlink(missing_ok=True)
+        return digest
+
+    def store_volume(
+        self, manga_id: str, key: str, prepared: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Keep the accepted original for the book, and the usual JPEG for readers."""
+
+        stored = self.store_prepared(manga_id, key, prepared)
+        original = prepared.get("original")
+        path = (self.settings.data_dir / stored["path"]).with_suffix(".original")
+        if original:
+            stored["original_sha256"] = self._write_cached_image(path, original)
+        else:
+            path.unlink(missing_ok=True)
+        return stored
 
     @staticmethod
     def is_canonical(path: Path) -> bool:
@@ -623,6 +642,12 @@ class ArtworkStore:
                 if source_format not in {"JPEG", "MPO", "PNG", "GIF", "WEBP", "AVIF"}:
                     raise ValueError("Artwork response is not a supported image")
                 orientation = opened.getexif().get(274, 1)
+                portable = (
+                    source_format in {"JPEG", "PNG", "WEBP"}
+                    and not getattr(opened, "is_animated", False)
+                    and orientation in (None, 1)
+                    and len(content) <= MAX_ARTWORK_BYTES
+                )
                 source_width, source_height = opened.size
                 if orientation in {5, 6, 7, 8}:
                     source_width, source_height = source_height, source_width
@@ -696,6 +721,7 @@ class ArtworkStore:
                     if len(normalized_bytes) <= MAX_STORED_ARTWORK_BYTES:
                         return {
                             "content": normalized_bytes,
+                            "original": content if portable else None,
                             "suffix": ".jpg",
                             "media_type": "image/jpeg",
                             "source_width": source_width,
@@ -805,7 +831,7 @@ class MetadataService:
         providers: dict[str, Provider],
         sources: list[MetadataSource],
         *,
-        library_publisher: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
+        library_publisher: Callable[..., Awaitable[dict[str, Any]]] | None = None,
         origin_refresher: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
         canonical_title_publisher: (
             Callable[[str, str | None], Awaitable[dict[str, Any]]] | None
@@ -2629,6 +2655,7 @@ class MetadataService:
                     f"series-candidate-{candidate_id}",
                     prepared,
                 )
+                prepared.pop("original", None)
                 contenders.append(
                     {
                         **candidate,
@@ -2773,7 +2800,9 @@ class MetadataService:
                 return None
             return cached
         stored = await asyncio.to_thread(
-            self.artwork.store_prepared,
+            self.artwork.store_prepared
+            if selected["source"] == "local"
+            else self.artwork.store_volume,
             manga["id"],
             f"volume-{volume}",
             selected["prepared"],
@@ -3085,7 +3114,7 @@ class MetadataService:
                 trusted_local=True,
             )
             stored = await asyncio.to_thread(
-                self.artwork.store_prepared,
+                self.artwork.store_volume,
                 manga["id"],
                 f"volume-{volume}",
                 prepared,
@@ -3241,7 +3270,7 @@ class MetadataService:
             )
             prepared = await asyncio.to_thread(self.artwork.prepare_bytes, content)
             stored = await asyncio.to_thread(
-                self.artwork.store_prepared,
+                self.artwork.store_volume,
                 manga_id,
                 f"volume-{key}",
                 prepared,
@@ -3266,7 +3295,7 @@ class MetadataService:
                 base=(previous or {}).get("data"),
             )
             await asyncio.to_thread(self._sync_volume_sidecars, manga, key, artwork)
-            library, komga = await self._publish_reader_artwork(manga_id)
+            library, komga = await self._publish_reader_artwork(manga_id, key)
             return self._volume_artwork_result(key, saved, library, komga)
 
     async def clear_volume_artwork(self, manga_id: str, volume: str) -> dict[str, Any]:
@@ -3324,22 +3353,28 @@ class MetadataService:
                 base=data,
             )
             await asyncio.to_thread(self._sync_volume_sidecars, manga, key, artwork)
-            library, komga = await self._publish_reader_artwork(manga_id)
+            library, komga = await self._publish_reader_artwork(manga_id, key)
             return self._volume_artwork_result(key, saved, library, komga)
 
     async def _publish_reader_artwork(
-        self, manga_id: str
+        self, manga_id: str, key: str
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        library = (
-            await self.library_publisher(manga_id)
-            if self.library_publisher is not None
-            else {"reader_independent": True, "updated": 0, "errors": []}
-        )
-        komga = (
-            await self.sync_to_komga(manga_id, force=True)
-            if self.komga is not None
-            else None
-        )
+        library: dict[str, Any] = {
+            "reader_independent": True,
+            "updated": 0,
+            "errors": [],
+        }
+        if self.library_publisher is not None:
+            try:
+                library = await self.library_publisher(manga_id, volume_key=key)
+            except (ValueError, OSError, RuntimeError) as exc:  # Poster already saved.
+                library["errors"].append({"error": type(exc).__name__})
+        komga = None
+        if self.komga is not None:
+            try:
+                komga = await self.sync_to_komga(manga_id, force=True)
+            except (httpx.HTTPError, OSError, RuntimeError) as exc:
+                komga = {"errors": [{"error": type(exc).__name__}]}
         return library, komga
 
     def _sync_volume_sidecars(
@@ -4727,6 +4762,10 @@ class MetadataService:
     def _apply_artwork_metadata(
         target: dict[str, Any], artwork: dict[str, Any] | None
     ) -> None:
+        if artwork and artwork.get("original_sha256"):
+            target["artwork_original_sha256"] = artwork["original_sha256"]
+        else:
+            target.pop("artwork_original_sha256", None)
         target["artwork_source"] = artwork.get("source") if artwork else None
         target["artwork_source_url"] = artwork.get("source_url") if artwork else None
         target["artwork_source_width"] = (
@@ -4867,6 +4906,7 @@ class MetadataService:
             return None
         data = metadata.get("data", {})
         for field in (
+            "original_sha256",
             "source_width",
             "source_height",
             "source_bytes",

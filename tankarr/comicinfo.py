@@ -126,21 +126,7 @@ def cover_comic_info(
 ) -> tuple[bytes, bool]:
     """Preserve page annotations and private metadata when installing a front cover."""
 
-    if b"<!DOCTYPE" in original.replace(b"\0", b"").upper():
-        raise ValueError("Unexpected ComicInfo document type")
-    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
-    root = ET.fromstring(original, parser=parser)
-    if root.tag != "ComicInfo" or len(root.findall("Pages")) > 1:
-        raise ValueError("Invalid ComicInfo document")
-    if refreshed is not None:
-        # A normal metadata refresh can still update Tankarr's fields. An
-        # explicit cover save only changes page information.
-        for field in ET.fromstring(refreshed):
-            existing = root.find(field.tag)
-            if existing is None:
-                root.append(field)
-            elif field.tag not in {"Notes", "ScanInformation"}:
-                existing.text = field.text
+    root = _book_info_root(original, refreshed)
     pages = root.find("Pages")
     if pages is None:
         pages = ET.SubElement(root, "Pages")
@@ -170,3 +156,29 @@ def cover_comic_info(
     count.text = str(page_count + int(not first_is_cover))
     ET.indent(root, space="  ")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True), first_is_cover
+
+
+def refresh_book_info(original: bytes, refreshed: bytes) -> bytes:
+    """Keep the page map on a later metadata-only publication."""
+    root = _book_info_root(original, refreshed)
+    ET.indent(root, space="  ")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def _book_info_root(original: bytes, refreshed: bytes | None) -> ET.Element:
+    if b"<!DOCTYPE" in original.replace(b"\0", b"").upper():
+        raise ValueError("Unexpected ComicInfo document type")
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+    root = ET.fromstring(original, parser=parser)
+    if root.tag != "ComicInfo" or len(root.findall("Pages")) > 1:
+        raise ValueError("Invalid ComicInfo document")
+    if refreshed is not None:
+        # A normal metadata refresh can still update Tankarr's fields. An
+        # explicit cover save only changes page information.
+        for field in ET.fromstring(refreshed):
+            existing = root.find(field.tag)
+            if existing is None:
+                root.append(field)
+            elif field.tag not in {"Notes", "ScanInformation"}:
+                existing.text = field.text
+    return root
