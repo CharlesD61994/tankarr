@@ -180,7 +180,12 @@ def assess_reference(path, options, rows, titles, volume, image_for_digest, *, s
         return report, None
     matched = None
     likely = False
+    compared_digests = set()
     for row in candidates:
+        # Identical bytes in multiple catalogues are not independent visual evidence.
+        if row["digest"] in compared_digests:
+            continue
+        compared_digests.add(row["digest"])
         if blockers(row) or row["width"] < 256 or row["height"] < 384:
             reasons.append("Reference image has defects or is too small for comparison")
             continue
@@ -206,13 +211,16 @@ def assess_reference(path, options, rows, titles, volume, image_for_digest, *, s
             conflicts.remove(fallback)
             reasons.append("CBZ publisher is the work-level catalogue imprint; edition unconfirmed")
         if conflicts:
+            report["comparisons"][-1]["outcome"] = "Metadata conflict"
             report["metadata_conflict"] = True
             reasons.extend(conflicts)
             continue
         if not first["likely_similar"]:
+            report["comparisons"][-1]["outcome"] = "Not recognized"
             reasons.append("Visual comparison did not establish a strong match")
             continue
         if not compatible(first, row, titles, volume):
+            report["comparisons"][-1]["outcome"] = "Likely match"
             likely = True
             meta = first.get("metadata", {})
             if not meta.get("GTIN"):
@@ -222,6 +230,7 @@ def assess_reference(path, options, rows, titles, volume, image_for_digest, *, s
             if not first["similar"]:
                 reasons.append("Images look similar but differ beyond strict verification thresholds")
         else:
+            report["comparisons"][-1]["outcome"] = "Strict match"
             matched = first, row
     # A disagreement from any usable reference must not be hidden by another match.
     hard = any(
@@ -233,6 +242,12 @@ def assess_reference(path, options, rows, titles, volume, image_for_digest, *, s
         for reason in reasons
     )
     if hard:
+        outcomes = {c.get("outcome") for c in report["comparisons"]}
+        if not report["metadata_conflict"] and outcomes == {"Not recognized"}:
+            report["status"] = "Existing cover not recognized"
+            reasons.append("An inconclusive image comparison does not prove the cover is incorrect")
+        elif "Not recognized" in outcomes and outcomes & {"Strict match", "Likely match"}:
+            reasons.append("Reference images disagree; manual review remains required")
         return report, None
     if likely:
         report["status"] = "Existing cover likely correct"

@@ -172,3 +172,21 @@ it("explains an advisory existing-cover match without displaying verified eviden
   expect(screen.getByText(/Advisory only/)).toBeTruthy();
   expect(screen.queryByText(/Embedded in CBZ/)).toBeNull();
 });
+
+
+it("searches for upgrades without revoking a manual approval", async () => {
+  vi.mocked(request)
+    .mockResolvedValueOnce({
+      status: "Existing cover manually approved", isbn: "",
+      first: { digest: "current", defects: [], width: 1066, height: 1600 },
+      embedded: { digest: "current", approved: true },
+    })
+    .mockResolvedValueOnce({ errors: [], rows: [] });
+  render(<BookCovers id="example" volume="1" />);
+  fireEvent.click(await screen.findByText("Search for a higher-resolution cover"));
+  await screen.findByText("No covers");
+  expect(screen.getByText(/Embedded in CBZ.*Manually approved/)).toBeTruthy();
+  expect(screen.getByText("Revoke manual approval")).toBeTruthy();
+  const calls = vi.mocked(request).mock.calls;
+  expect(JSON.parse(String(calls[calls.length - 1][1]?.body)).action).toBe("search");
+});

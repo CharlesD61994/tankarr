@@ -43,7 +43,7 @@ type CoverState = {
   edition_repair?: {isbn?: string; publisher?: string; original_publisher?: string};
   check?: {time?: number; errors?: string[]; comparison?: {
     status: string; reasons: string[]; replacement_available?: boolean;
-    comparisons: {provider: string; aspect_difference_pct: number; hash_distance: number; rgb_rms: number; reference_width: number; reference_height: number; normalized_hash_distance?: number; normalized_gray_rms?: number}[];
+    comparisons: {provider: string; aspect_difference_pct: number; hash_distance: number; rgb_rms: number; reference_width: number; reference_height: number; normalized_hash_distance?: number; normalized_gray_rms?: number; outcome?: string}[];
   }};
   first?: Candidate & { managed: boolean; front?: string[] };
   status: string;
@@ -187,6 +187,14 @@ export function BookCovers({
           </button>
         ))}
       </div>
+      {(image?.approved || image?.verified) && <div className="portable-covers">
+        <p className="muted small">Your approved or verified cover stays protected while searching. Nothing is replaced unless you explicitly choose new artwork.</p>
+        <button type="button" className="btn" onClick={() => {
+          setBetterOnly(true);
+          setImagesOnly(true);
+          void run("search");
+        }}>Search for a higher-resolution cover</button>
+      </div>}
       {state?.edition_repair?.isbn && <div className="portable-covers">
         <p>CBZ publisher: {state.edition_repair.original_publisher} · Reference edition: {state.edition_repair.publisher} · ISBN {state.edition_repair.isbn}</p>
         <p className="muted small">Only confirm if you have independently checked that the actual book contents correspond to this English edition. A matching cover alone is not proof.</p>
@@ -207,7 +215,7 @@ export function BookCovers({
         {state.check.comparison.replacement_available === false && <p className="muted small">No replacement-quality cover found. Existing image retained.</p>}
         {state.check.comparison.reasons.map((reason, i) => <p className="muted small" key={i}>{reason}</p>)}
         {state.check.comparison.comparisons.map((c, i) => <p className="muted small" key={i}>
-          {c.provider} · {c.reference_width} × {c.reference_height} · aspect difference {c.aspect_difference_pct}% · hash distance {c.hash_distance}/192 · RGB difference {c.rgb_rms}
+          {c.provider}{c.outcome ? " · " + c.outcome : ""} · {c.reference_width} × {c.reference_height} · aspect difference {c.aspect_difference_pct}% · hash distance {c.hash_distance}/192 · RGB difference {c.rgb_rms}
           {c.normalized_hash_distance !== undefined && <> · aligned grayscale hash {c.normalized_hash_distance}/192 · grayscale difference {c.normalized_gray_rms}</>}
         </p>)}
         {state.check.comparison.status === "Existing cover likely correct" && <p className="muted small">Advisory only. The CBZ is unchanged; review and approve the existing cover manually if correct.</p>}

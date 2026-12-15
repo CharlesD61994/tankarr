@@ -498,3 +498,36 @@ async def test_title_search_does_not_stop_at_another_isbn(monkeypatch):
                                     {"isbn": code}, Options(providers=["Google Books"]))
     assert not errors and calls == [("Alias", ""), ("Naruto", "")]
     assert [r["isbn"] for r in rows if r["verified"]] == [code]
+
+
+@pytest.mark.asyncio
+async def test_multiple_open_library_covers_stay_tied_to_same_edition(monkeypatch):
+    cat = Catalogue()
+    urls = []
+    images = [picture(343, 500), picture(600, 900), picture(800, 1200)]
+
+    async def fetch(url, params=None):
+        if "googleapis" in url:
+            return json.dumps({"items": [{"volumeInfo": {
+                "title": "Example Vol. 12", "publisher": "VIZ Media",
+                "language": "en", "industryIdentifiers": [{"type": "ISBN_13", "identifier": ISBN}],
+                "publishedDate": "2025"
+            }}]}).encode()
+        if "search.json" in url:
+            return json.dumps({"docs": [{"editions": {"docs": [{"key": "/books/OL42M"}]}}]}).encode()
+        if "OL42M.json" in url:
+            return json.dumps({"key": "/books/OL42M", "title": "Example Vol. 12",
+                "isbn_13": [ISBN], "publishers": ["VIZ Media"],
+                "languages": [{"key": "/languages/eng"}], "publish_date": "2025",
+                "covers": [-1, 11, 11, 12, 13, 14]}).encode()
+        urls.append(url)
+        return images[int(url.split("/id/")[1].split("-")[0]) - 11]
+
+    monkeypatch.setattr(cat, "fetch", fetch)
+    monkeypatch.setattr("tankarr.cover_search.watermark_warning", lambda _: None)
+    rows, errors = await cat.search(["Example"], "12", Edition(), {}, Options())
+    assert not errors and len(urls) == 3
+    assert len(rows) == 4
+    assert all(r["verified"] and r["isbn"] == ISBN for r in rows)
+    assert {r["width"] for r in rows if r["provider"] == "Open Library"} == {343, 600, 800}
+    assert all(set(r["sources"]) == {"Google Books", "Open Library"} for r in rows)

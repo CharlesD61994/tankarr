@@ -379,7 +379,10 @@ def from_isbn10(value):
 
 
 def open_edition(b, requested=""):
-    covers = b.get("covers") or []
+    covers = list(dict.fromkeys(
+        c for c in (b.get("covers") or [])
+        if type(c) is int and 0 < c < 10**15
+    ))[:3]
     publishers = b.get("publishers") or []
     languages = b.get("languages") or []
     code = identifiers(
@@ -402,11 +405,23 @@ def open_edition(b, requested=""):
             )
         ),
         url=f"https://covers.openlibrary.org/b/id/{covers[0]}-L.jpg?default=false"
-        if covers and type(covers[0]) is int and covers[0] > 0
+        if covers
         else f"https://covers.openlibrary.org/b/isbn/{code}-L.jpg?default=false"
         if code and requested
         else "",
+        alternate_urls=[
+            f"https://covers.openlibrary.org/b/id/{c}-L.jpg?default=false"
+            for c in covers[1:]
+        ],
     )
+
+
+def open_edition_variants(b, requested=""):
+    record = open_edition(b, requested)
+    alternatives = record.pop("alternate_urls")
+    yield record
+    for url in alternatives:
+        yield {**record, "url": url}
 
 
 PRH = "Penguin Random House"
@@ -727,7 +742,8 @@ class Catalogue:
             )
             b = data.get(key, {}).get("details")
             if b:
-                yield open_edition(b, isbn)
+                for record in open_edition_variants(b, isbn):
+                    yield record
         elif provider == "Open Library":
             data = json.loads(
                 await self.fetch(
@@ -749,7 +765,8 @@ class Catalogue:
                         await self.fetch(f"https://openlibrary.org{key}.json")
                     )
                     if b.get("key") == key:
-                        yield open_edition(b)
+                        for record in open_edition_variants(b):
+                            yield record
 
     async def search(self, titles, volume, edition, book, options):
         async with self.search_lock, asyncio.timeout(100):
@@ -886,9 +903,22 @@ class Catalogue:
                 providers.index(r["provider"]),
             )
         )
+        # Prefer a first image from every verified provider before spending
+        # the existing request budget on alternate covers from one catalogue.
+        ranked = {}
+        for row in rows:
+            group = (row["verified"], row["relevant"], row["provider"])
+            row["_image_rank"] = ranked.get(group, 0)
+            if row["url"]:
+                ranked[group] = row["_image_rank"] + 1
+        rows.sort(key=lambda r: (
+            not r["verified"], not r["relevant"], r["_image_rank"],
+            providers.index(r["provider"]),
+        ))
         budget = 6
         remaining = 64 * 1024**2
         for row in rows:
+            row.pop("_image_rank", None)
             url = row.pop("url")
             if not row["relevant"]:
                 row["image_error"] = "Excluded: series, volume, language or edition mismatch"
