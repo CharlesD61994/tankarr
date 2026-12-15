@@ -390,7 +390,7 @@ class Covers:
         self.service.assert_mutations_allowed()
         if automatic:
             initial, initial_path = self.book(mid, vol)
-            await asyncio.to_thread(existing, initial_path, options)
+            initial_first = await asyncio.to_thread(existing, initial_path, options)
             if initial["language"] != "en":
                 return "review language"
             if await asyncio.to_thread(self.protected, manga, vol):
@@ -419,9 +419,12 @@ class Covers:
                 )
                 check_key = f"covers.check.{mid}.{vol}"
                 check = json.loads(self.db.get_setting(check_key) or "{}")
+                report["replacement_available"] = bool(choice)
                 check["comparison"] = report
                 check["comparison_archive"] = initial["library_sha256"]
+                check["comparison_first"] = initial_first.get("digest")
                 check["comparison_profile"] = self.profile(mid).model_dump()
+                check["comparison_isbn"] = self.reference(mid, vol).get("isbn")
                 self.db.save_setting(check_key, json.dumps(check))
                 if match:
                     first, reference = match
@@ -429,6 +432,8 @@ class Covers:
                         return await asyncio.to_thread(
                             self.keep, mid, vol, reference, first["digest"]
                         )
+                if report["metadata_conflict"]:
+                    return REVIEW
                 if report["status"] == "Existing cover likely correct":
                     # Never auto-replace or mark verified based on advisory evidence.
                     return report["status"]
@@ -494,11 +499,14 @@ class Covers:
                         or candidate["height"] < first["height"]
                     )
                     if first["similar"]:
-                        if automatic and not compatible(
-                            first,
-                            choice,
-                            [manga["title"], self.profile(mid).english_title],
-                            vol,
+                        if automatic and (
+                            report["status"] != "Existing cover verified"
+                            or not compatible(
+                                first,
+                                choice,
+                                [manga["title"], self.profile(mid).english_title],
+                                vol,
+                            )
                         ):
                             return REVIEW
                         if first["exact"] or smaller or (automatic and first["level"]):
@@ -776,9 +784,14 @@ class Covers:
         if (
             check.get("comparison_archive") != chapter["library_sha256"]
             or check.get("comparison_profile") != self.profile(mid).model_dump()
+            or check.get("comparison_first") != first.get("digest")
+            or check.get("comparison_isbn") != self.reference(mid, vol).get("isbn")
         ):
             check.pop("comparison", None)
-        if not evidence and check.get("comparison", {}).get("status") == "Existing cover likely correct":
+        if (
+            not evidence
+            and check.get("comparison", {}).get("status") == "Existing cover likely correct"
+        ):
             status = "Existing cover likely correct"
         return dict(
             isbn=reference or "",

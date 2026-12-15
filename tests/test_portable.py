@@ -681,8 +681,9 @@ def test_small_reference_never_replaces_existing_cover(book, edition_ok):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("with_isbn", [True, False])
 async def test_automatic_keeps_high_resolution_original_with_small_reference(
-    complete_book, monkeypatch
+    complete_book, monkeypatch, with_isbn
 ):
     from PIL import ImageDraw
 
@@ -709,9 +710,9 @@ async def test_automatic_keeps_high_resolution_original_with_small_reference(
             if name == "ComicInfo.xml":
                 data = (
                     b"<ComicInfo><Series>Example</Series><Number>12</Number>"
-                    b"<LanguageISO>en</LanguageISO><GTIN>"
-                    + ISBN.encode()
-                    + b"</GTIN></ComicInfo>"
+                    b"<LanguageISO>en</LanguageISO>"
+                    + (b"<GTIN>" + ISBN.encode() + b"</GTIN>" if with_isbn else b"")
+                    + b"</ComicInfo>"
                 )
             else:
                 data = full.getvalue()
@@ -734,10 +735,20 @@ async def test_automatic_keeps_high_resolution_original_with_small_reference(
     monkeypatch.setattr(covers.catalogue, "image", lambda _: small.getvalue())
     assert (
         await covers.apply(mid, "12", "auto")
-        == "Existing cover retained — higher quality"
+        == (
+            "Existing cover retained — higher quality"
+            if with_isbn else "Existing cover likely correct"
+        )
     )
     assert sha256(path) == before
-    assert covers.state(mid, "12")["embedded"]["verified"]
+    state = covers.state(mid, "12")
+    assert bool(state["embedded"].get("verified")) == with_isbn
+    assert covers.summary(mid)["12"]["verified"] == with_isbn
+    assert state["check"]["comparison"]["replacement_available"] is False
+    if not with_isbn:
+        assert state["status"] == "Existing cover likely correct"
+        assert "CBZ ISBN missing" in state["check"]["comparison"]["reasons"]
+        assert not covers.protected(db.get_manga(mid), "12")
 
 
 @pytest.mark.parametrize(

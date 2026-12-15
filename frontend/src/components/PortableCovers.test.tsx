@@ -152,3 +152,23 @@ it("shows an advisory date discrepancy without removing verified status", async 
   expect(await screen.findByText("Minor publication date discrepancy")).toBeTruthy();
   expect(screen.queryByText("Select")).toBeNull();
 });
+
+
+it("explains an advisory existing-cover match without displaying verified evidence", async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    status: "Existing cover likely correct", isbn: "",
+    check: { comparison: {
+      status: "Existing cover likely correct",
+      replacement_available: false,
+      reasons: ["CBZ ISBN missing"],
+      comparisons: [{provider: "Open Library", aspect_difference_pct: 0.3,
+        hash_distance: 5, rgb_rms: 6, reference_width: 343, reference_height: 500}],
+    }},
+  });
+  render(<BookCovers id="example" volume="1" />);
+  expect(await screen.findByText("CBZ ISBN missing")).toBeTruthy();
+  expect(screen.getByText(/No replacement-quality cover found/)).toBeTruthy();
+  expect(screen.getByText(/hash distance 5\/192/)).toBeTruthy();
+  expect(screen.getByText(/Advisory only/)).toBeTruthy();
+  expect(screen.queryByText(/Embedded in CBZ/)).toBeNull();
+});

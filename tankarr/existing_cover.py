@@ -116,7 +116,12 @@ def assess_reference(path, options, rows, titles, volume, image_for_digest):
     """Assess recognition independently of replacement resolution. Never write the CBZ."""
     verified = [r for r in rows if r.get("verified")]
     candidates = [r for r in verified if r.get("digest")]
-    report = {"status": "review edition or quality", "reasons": [], "comparisons": []}
+    report = {
+        "status": "review edition or quality",
+        "reasons": [],
+        "comparisons": [],
+        "metadata_conflict": False,
+    }
     reasons = report["reasons"]
     if not verified:
         reasons.append("No catalogue edition verified")
@@ -145,11 +150,12 @@ def assess_reference(path, options, rows, titles, volume, image_for_digest):
             reasons.append("Existing first page is unreadable or has blocking image defects")
             continue
         report["comparisons"].append({
-            "provider": row["provider"],
+            "provider": row.get("provider", "Catalogue"),
             **first["comparison"],
         })
         conflicts = metadata_conflicts(first, row, titles, volume)
         if conflicts:
+            report["metadata_conflict"] = True
             reasons.extend(conflicts)
             continue
         if not first["likely_similar"]:

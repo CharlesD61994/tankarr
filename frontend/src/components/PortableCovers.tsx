@@ -41,7 +41,7 @@ type Config = {
 type CoverState = {
   ready?: boolean;
   check?: {time?: number; errors?: string[]; comparison?: {
-    status: string; reasons: string[];
+    status: string; reasons: string[]; replacement_available?: boolean;
     comparisons: {provider: string; aspect_difference_pct: number; hash_distance: number; rgb_rms: number; reference_width: number; reference_height: number}[];
   }};
   first?: Candidate & { managed: boolean; front?: string[] };
@@ -194,6 +194,7 @@ export function BookCovers({
       {!busy && state?.check?.comparison && <div className="portable-covers">
         <strong>Existing cover comparison</strong>
         <p className="muted small">{state.check.comparison.status}</p>
+        {state.check.comparison.replacement_available === false && <p className="muted small">No replacement-quality cover found. Existing image retained.</p>}
         {state.check.comparison.reasons.map((reason, i) => <p className="muted small" key={i}>{reason}</p>)}
         {state.check.comparison.comparisons.map((c, i) => <p className="muted small" key={i}>
           {c.provider} · {c.reference_width} × {c.reference_height} · aspect difference {c.aspect_difference_pct}% · hash distance {c.hash_distance}/192 · RGB difference {c.rgb_rms}
