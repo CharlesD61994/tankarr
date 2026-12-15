@@ -5,7 +5,20 @@ WORKDIR /src/frontend
 COPY frontend/package*.json ./
 RUN --mount=type=secret,id=build_ca \
     if [ -f /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi \
-    && npm ci --no-audit --no-fund
+    && npm ci --include=dev --include=optional --no-audit --no-fund \
+    && if ! ./node_modules/.bin/tsc --version; then \
+        native="$(node -p '"@typescript/typescript-" + process.platform + "-" + process.arch')" \
+        && url="$(node -p 'require("./package-lock.json").packages["node_modules/" + process.argv[1]].resolved' "$native")" \
+        && tmp="$(mktemp -d)" \
+        && echo "Installing missing TypeScript native package from the lockfile: $native" \
+        && archive="$(npm pack --ignore-scripts --pack-destination "$tmp" "$url")" \
+        && node -e 'const fs = require("node:fs"); const crypto = require("node:crypto"); const expected = require("./package-lock.json").packages["node_modules/" + process.argv[2]].integrity; const actual = "sha512-" + crypto.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"); if (actual !== expected) throw new Error("Native TypeScript package integrity mismatch");' "$tmp/$archive" "$native" \
+        && rm -rf "node_modules/$native" \
+        && mkdir -p "node_modules/$native" \
+        && tar -xzf "$tmp/$archive" --strip-components=1 -C "node_modules/$native" \
+        && rm -rf "$tmp"; \
+    fi \
+    && ./node_modules/.bin/tsc --version
 COPY frontend/ ./
 RUN npm run build \
     && find dist/assets -type f \( -name '*.js' -o -name '*.css' \) \
