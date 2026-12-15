@@ -2,6 +2,8 @@
 
 Utiliser une instance de test avec des copies privées des données. Les paramètres de couverture sont communs aux séries sauf le profil d’édition et les références par tome. Un lot peut réécrire de nombreux livres. Ne partager aucun volume en écriture entre deux instances de Tankarr.
 
+Pour une installation existante avec une bibliothèque de lecture séparée, suivre en priorité la [procédure de phase 3](phase-3.fr.md). Autoriser aussi les chemins de couvertures Internet Archive décrits dans cette procédure.
+
 ## 1. Préparer le stockage Linux
 
 Sur le VPS, vérifier les identifiants numériques du compte de service et du groupe qui lit les BD avec `id`. Exemple pour de **nouveaux** répertoires et un compte 1000:1000, à adapter sur le serveur.
