@@ -503,7 +503,7 @@ async def test_public_prh_preview_is_one_request_without_credentials(monkeypatch
     monkeypatch.setattr("tankarr.cover_search.watermark_warning", lambda _: None)
     code = "9781593070205"
     row = await cat.public_prh_preview(code, "Dark Horse Manga", Options())
-    assert calls == [("https://images.penguinrandomhouse.com/cover/m/" + code, {"alt": "none"})]
+    assert calls == [("https://images.penguinrandomhouse.com/cover/tif/" + code, {"alt": "none"})]
     assert row["width"] == 1200 and row["height"] == 1800
     assert row["verified"] is False and not best([row])
     with pytest.raises(ValueError):
@@ -532,3 +532,53 @@ async def test_explicit_viz_public_download_uses_fixed_url(monkeypatch):
     for url in (source["url"] + "?x=1", source["url"].replace("_" + ISBN, "_9781593070205")):
         with pytest.raises(ValueError):
             origin(url)
+
+
+@pytest.mark.asyncio
+async def test_prh_tiff_download_keeps_native_dimensions(monkeypatch):
+    import io
+    from PIL import Image
+    cat = Catalogue()
+    source = io.BytesIO()
+    with Image.open(io.BytesIO(picture(1500, 2200))) as im:
+        im.save(source, "TIFF", compression="tiff_lzw")
+    calls = []
+    async def fetch(url, params=None):
+        calls.append(url)
+        return source.getvalue()
+    monkeypatch.setattr(cat, "fetch", fetch)
+    monkeypatch.setattr("tankarr.cover_search.watermark_warning", lambda _: None)
+    code = "9781612620244"
+    row = await cat.public_distributor_preview(code, "Kodansha Comics", Options())
+    assert calls == ["https://images.penguinrandomhouse.com/cover/tif/" + code]
+    assert row["source_url"] == calls[0]
+    assert (row["width"], row["height"]) == (1500, 2200)
+    assert not row["verified"]
+    with Image.open(io.BytesIO(cat.image(row["digest"]))) as im:
+        assert im.format == "PNG"
+        assert im.size == (1500, 2200)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 429, 404])
+async def test_prh_native_fallback_only_on_missing_format(monkeypatch, status):
+    cat = Catalogue()
+    calls = []
+    async def fetch(url, params=None):
+        calls.append(url)
+        if "/tif/" in url:
+            raise httpx.HTTPStatusError(
+                "fixture", request=httpx.Request("GET", url),
+                response=httpx.Response(status),
+            )
+        return picture(1300, 1900)
+    monkeypatch.setattr(cat, "fetch", fetch)
+    monkeypatch.setattr("tankarr.cover_search.watermark_warning", lambda _: None)
+    if status != 404:
+        with pytest.raises(httpx.HTTPStatusError):
+            await cat.public_distributor_preview("9781593070205", "Dark Horse Manga", Options())
+        assert len(calls) == 1
+    else:
+        row = await cat.public_distributor_preview("9781593070205", "Dark Horse Manga", Options())
+        assert len(calls) == 2
+        assert "/m/" in row["source_url"]

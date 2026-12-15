@@ -157,6 +157,9 @@ class Covers:
         digest = saved.get("digest")
         if saved.get("source") != source or not self.service._valid_sha256(digest or ""):
             return None
+        if source.get("provider") == "PRH public image" and not saved.get("source_url"):
+            # Legacy JPEG-only preview: allow one new lookup for the native TIFF.
+            return None
         path = self.meta.settings.data_dir / "cover-originals" / digest
         if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or path.stat().st_size > 20 * 1024**2:
             return None
@@ -179,14 +182,18 @@ class Covers:
             )
             content = self.catalogue.image(row["digest"])
         else:
-            row = await asyncio.to_thread(self.catalogue.distributor_image_info, content, source, self.options())
+            saved = json.loads(self.db.get_setting(f"covers.distributor.{mid}.{vol}") or "{}")
+            row = await asyncio.to_thread(
+                self.catalogue.distributor_image_info, content, source, self.options(),
+                saved.get("source_url"),
+            )
         async with self.meta._series_lock(mid), self.service._mutation_lock:
             self.service.assert_mutations_allowed()
             if self.snapshot(mid, vol) != snapshot or self.distributor(mid, vol) != source:
                 raise ValueError("Edition changed during search")
             await BookAssembler._finish_thread(save_original, self.meta.settings, content)
             self.db.save_setting(f"covers.distributor.{mid}.{vol}", json.dumps({
-                "source": source, "digest": row["digest"],
+                "source": source, "digest": row["digest"], "source_url": row["source_url"],
             }))
         # Keep the preview accessible through the existing digest endpoint.
         async with self.catalogue.lock:

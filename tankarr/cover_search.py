@@ -508,7 +508,7 @@ def origin(url, *, redirected=False):
         "www.googleapis.com": r"/books/v1/volumes",
         "api.penguinrandomhouse.com": r"/resources/v2/title/domains/PRH\.US/titles/97[89][0-9]{10}",
         "images.randomhouse.com": r"/cover/m/97[89][0-9]{10}",
-        "images.penguinrandomhouse.com": r"/cover/m/97[89][0-9]{10}",
+        "images.penguinrandomhouse.com": r"/cover/(?:m|d|tif)/97[89][0-9]{10}",
         "d28hgpri8am2if.cloudfront.net": r"/book_images/cvr(97[89][0-9]{10})_\1_hr\.jpg",
         "books.google.com": r"/(?:books/content|books|image)",
         "books.googleusercontent.com": r"/(?:books/content|books|image|content)",
@@ -594,7 +594,9 @@ def describe_error(exc):
         return "timeout"
     if isinstance(exc, ValueError) and str(exc).startswith("Provider cooling"):
         return str(exc)
-    if isinstance(exc, ValueError) and str(exc) == "Publisher API key not configured":
+    if isinstance(exc, ValueError) and str(exc) in (
+        "Publisher API key not configured", "No usable PRH high-resolution image",
+    ):
         return str(exc)
     if isinstance(exc, httpx.HTTPError):
         return "connection failed"
@@ -741,15 +743,74 @@ class Catalogue:
         if provider not in ("PRH public image", "Simon & Schuster"):
             raise ValueError("Unsupported public image source")
         code = source["isbn"]
-        url = PRH_PUBLIC_IMAGES + code if provider == "PRH public image" else source["url"]
-        content = await self.fetch(url, {"alt": "none"} if provider == "PRH public image" else None)
-        return await asyncio.to_thread(self.distributor_image_info, content, source, options)
+        if provider != "PRH public image":
+            content = await self.fetch(source["url"])
+            return await asyncio.to_thread(self.distributor_image_info, content, source, options)
+        # Prefer the exact high-resolution download advertised on the public
+        # PRH catalogue, then native JPEG alternatives if the format is missing
+        # or unusable. Never retry a forbidden/rate-limited/network response.
+        last_error = None
+        for variant in ("tif", "m", "d"):
+            url = f"https://images.penguinrandomhouse.com/cover/{variant}/{code}"
+            try:
+                raw = await self.fetch(url, {"alt": "none"})
+                content = await asyncio.to_thread(self.portable_prh_image, raw)
+                row = await asyncio.to_thread(
+                    self.distributor_image_info, content, source, options, url
+                )
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in (404, 410):
+                    raise
+                last_error = exc
+                continue
+            except (ValueError, OSError, Image.DecompressionBombError, SyntaxError) as exc:
+                if isinstance(exc, ValueError) and str(exc).startswith("Provider cooling"):
+                    raise
+                last_error = exc
+                continue
+            async with self.lock:
+                key = ("distributor-portable", row["digest"])
+                self.cache[key] = (time.monotonic() + 3600, content)
+                self.digests[key] = row["digest"]
+                while len(self.cache) > 128 or sum(len(v) for _, v in self.cache.values()) > 64 * 1024**2:
+                    evicted, _ = self.cache.popitem(last=False)
+                    self.digests.pop(evicted, None)
+            return row
+        raise ValueError("No usable PRH high-resolution image") from last_error
 
     @staticmethod
-    def distributor_image_info(content, source, options):
+    def portable_prh_image(raw):
+        """Convert a single TIFF to a reader-compatible image at native dimensions."""
+        if not raw or len(raw) > 20 * 1024**2:
+            raise ValueError("Image too large")
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.width * im.height > 30000000 or getattr(im, "n_frames", 1) != 1:
+                raise ValueError("Unsupported image")
+            if im.format != "TIFF":
+                return raw
+            im.load()
+            rgb = im.convert("RGB")
+            out = io.BytesIO()
+            profile = im.info.get("icc_profile")
+            if im.mode == "RGB" and profile:
+                rgb.save(out, "PNG", icc_profile=profile)
+            else:
+                rgb.save(out, "PNG")
+            if out.tell() <= 20 * 1024**2:
+                return out.getvalue()
+            # The archive accepts only bounded image files. Preserve dimensions
+            # if the lossless encoding would exceed the existing size limit.
+            out = io.BytesIO()
+            rgb.save(out, "JPEG", quality=97, subsampling=0)
+            if out.tell() > 20 * 1024**2:
+                raise ValueError("Image too large")
+            return out.getvalue()
+
+    @staticmethod
+    def distributor_image_info(content, source, options, source_url=None):
         provider = source["provider"]
         code = source["isbn"]
-        url = PRH_PUBLIC_IMAGES + code if provider == "PRH public image" else source["url"]
+        url = source_url or (PRH_PUBLIC_IMAGES + code if provider == "PRH public image" else source["url"])
         info = inspect_image(content, options)
         if info["width"] < 256 or info["height"] < 384 or blockers(info):
             raise ValueError("Public image missing or unusable")

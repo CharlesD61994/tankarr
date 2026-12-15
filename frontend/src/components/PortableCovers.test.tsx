@@ -202,7 +202,7 @@ it("offers a VIZ browser download without fetching it or revoking approval", asy
   render(<BookCovers id="example" volume="1" />);
   const link = await screen.findByRole("link", {name: "Try Simon & Schuster high-resolution JPEG"});
   expect(link.getAttribute("target")).toBe("_blank");
-  expect(screen.queryByText("Fetch distributor JPEG preview")).toBeNull();
+  expect(screen.queryByText("Download high-resolution cover to server")).toBeNull();
   expect(screen.getByText("Download JPEG to server")).toBeTruthy();
   expect(screen.getByText("Revoke manual approval")).toBeTruthy();
 });
@@ -216,7 +216,7 @@ it("fetches a PRH preview only upon explicit user action", async () => {
     })
     .mockResolvedValueOnce({rows: [], errors: [], diagnostics: []});
   render(<BookCovers id="example" volume="1" />);
-  fireEvent.click(await screen.findByText("Fetch distributor JPEG preview"));
+  fireEvent.click(await screen.findByText("Download high-resolution cover to server"));
   await screen.findByText("No covers");
   expect(vi.mocked(request)).toHaveBeenCalledWith(
     "/api/manga/example/covers",

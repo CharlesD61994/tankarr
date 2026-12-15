@@ -215,9 +215,9 @@ export function BookCovers({
             setMinimumOnly(false);
             setImagesOnly(false);
             void run("public_image");
-          }}>Fetch distributor JPEG preview</button>
+          }}>Download high-resolution cover to server</button>
           <a href={state.distributor.url} target="_blank" rel="noopener noreferrer">Open PRH catalogue (high-resolution download)</a>
-          <small>One request on demand. No batch or automatic retry.</small>
+          <small>Native TIFF preferred, converted without resizing; JPEG fallback if unavailable. On demand only, no batch or retry after a block.</small>
         </> : <>
           <a href={state.distributor.url} target="_blank" rel="noopener noreferrer">Try Simon &amp; Schuster high-resolution JPEG</a>
           <button type="button" className="btn" onClick={() => {
