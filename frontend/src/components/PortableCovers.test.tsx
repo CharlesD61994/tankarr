@@ -222,3 +222,17 @@ it("fetches a PRH preview only upon explicit user action", async () => {
     expect.objectContaining({body: expect.stringContaining('"action":"public_image"')}),
   );
 });
+
+
+it("shows a distributor link immediately after ISBN discovery", async () => {
+  vi.mocked(request)
+    .mockResolvedValueOnce({status: "separate", isbn: ""})
+    .mockResolvedValueOnce({rows: [], errors: [], distributor: {
+      isbn: "9781569319000", publisher: "VIZ Media", provider: "Simon & Schuster",
+      url: "https://d28hgpri8am2if.cloudfront.net/book_images/cvr9781569319000_9781569319000_hr.jpg",
+    }});
+  render(<BookCovers id="example" volume="1" />);
+  await screen.findByText("separate");
+  fireEvent.click(screen.getByText("Search and choose cover"));
+  expect(await screen.findByRole("link", {name: "Try Simon & Schuster high-resolution JPEG"})).toBeTruthy();
+});

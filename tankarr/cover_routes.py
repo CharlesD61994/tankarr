@@ -1045,7 +1045,8 @@ def register_covers(app, service, metadata, validate):
                 await asyncio.to_thread(existing, path, covers.options())
                 rows, errors = await covers.search(mid, vol)
                 return dict(
-                    rows=rows, errors=errors, diagnostics=covers.catalogue.diagnostics
+                    rows=rows, errors=errors, diagnostics=covers.catalogue.diagnostics,
+                    distributor=covers.distributor(mid, vol),
                 )
             if (
                 action == "select"

@@ -117,9 +117,13 @@ export function BookCovers({
         rows: Candidate[];
         errors: string[];
         diagnostics?: string[];
+        distributor?: CoverState["distributor"];
       }>(id, action, { volume, digest, isbn });
       if (action === "search" || action === "public_image") {
         setRows(result.rows);
+        if (result.distributor !== undefined) {
+          setState((previous) => previous ? {...previous, distributor: result.distributor} : previous);
+        }
         setStatus(
           [
             result.rows.length
@@ -282,7 +286,11 @@ export function BookCovers({
             {r.relevant !== false && r.digest && <button
               className="btn"
               type="button"
-              onClick={() => void run("select", r.digest)}
+              onClick={() => {
+                if (r.provider !== "PRH public image" || window.confirm(
+                  "I checked this image against the requested English volume and want to select it manually. The image is not proof of the book's edition."
+                )) void run("select", r.digest);
+              }}
             >
               Select
             </button>}
