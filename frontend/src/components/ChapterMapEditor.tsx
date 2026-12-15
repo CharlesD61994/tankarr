@@ -139,6 +139,29 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
     } finally { if (current === version.current) setBusy(null); }
   };
 
+  const downloadMap = () => {
+    try {
+      const boundaries = validatedRows(rows);
+      const filename = title.normalize("NFKC").replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^[.-]+|[.-]+$/g, "").slice(0, 100) || "book";
+      const payload = {
+        title,
+        status: fromSuggestions ? "catalogue-suggestions" : "operator-draft",
+        boundaries,
+      };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2) + "\n"], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename + "-book-boundaries.json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+      setError(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  };
+
   const close = () => { if (busy !== "save") { invalidate(); onClose(); } };
   const warnings = [...new Set(preview ? preview.result.warnings : saved?.warnings ?? [])];
   const finalInterval = preview?.result.intervals.at(-1);
@@ -191,6 +214,7 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
               } catch (caught) { if (current === version.current) setError(String(caught)); }
             }} />
           </label>
+          <button type="button" className="btn" disabled={!rows.length || busy !== null} onClick={downloadMap}>{t("Download map JSON")}</button>
           <button type="button" className="btn" disabled={rows.length >= MAX_BOUNDARIES} onClick={() => edit([...rows, { volume: "", first_chapter: "" }])}>{t("Add book boundary")}</button>
           {saved.boundaries.length > 0 && saved.suggestions.length > 0 ? <button type="button" className="btn" onClick={() => { edit(saved.suggestions); setFromSuggestions(true); }}>{t("Use catalogue suggestions")}</button> : null}
           {saved.boundaries.length > 0 ? <button type="button" className="btn btn-danger" disabled={busy !== null} onClick={() => void previewChanges("remove")}>{t("Preview removing operator map")}</button> : null}

@@ -202,3 +202,38 @@ it("imports JSON only into a draft and still requires preview", async () => {
   await previewChanges();
   expect(api.previewChapterMap).toHaveBeenCalledWith("series-one", [{ volume: "1", first_chapter: "1" }, { volume: "2", first_chapter: "6" }], expect.any(AbortSignal));
 });
+
+
+it("exports an importable map using exact decimal strings without saving it", async () => {
+  const create = vi.fn((_blob: Blob) => "blob:map-fixture");
+  const revoke = vi.fn();
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = create;
+  URL.revokeObjectURL = revoke;
+  let filename = "";
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    filename = this.download;
+  });
+  try {
+    editor();
+    await loaded();
+    fireEvent.change(screen.getByRole("textbox", { name: "First chapter in row 2" }), { target: { value: "60.50000000000000001" } });
+    fireEvent.click(screen.getByRole("button", { name: "Download map JSON" }));
+    expect(filename).toBe("Example-series-book-boundaries.json");
+    const blob = create.mock.calls[0]?.[0] as Blob | undefined;
+    expect(blob).toBeTruthy();
+    const payload = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsText(blob!);
+    });
+    expect(JSON.parse(payload).boundaries).toEqual([{ volume: "12", first_chapter: "55" }, { volume: "13", first_chapter: "60.50000000000000001" }]);
+    expect(api.saveChapterMap).not.toHaveBeenCalled();
+  } finally {
+    click.mockRestore();
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+  }
+});
