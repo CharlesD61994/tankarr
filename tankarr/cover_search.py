@@ -12,7 +12,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime
 from typing import Literal
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 import httpx
 from PIL import Image, ImageChops, ImageFilter, ImageStat
@@ -370,6 +370,32 @@ def origin(url, *, redirected=False):
         paths[parsed.netloc] = (
             r"/(?:download|[0-9]{1,3}/items)/l_covers_([0-9]{4})/l_covers_\1_[0-9]{2}\.zip/[0-9]{10}-L\.jpg"
         )
+    # Internet Archive may redirect a ZIP member to its mirror extraction
+    # endpoint. Permit only the two cover-specific parameters, never arbitrary
+    # archive paths, additional options, or this endpoint as an initial URL.
+    if (
+        redirected
+        and re.fullmatch(r"(?:ia|dn)[0-9]{3,8}\.us\.archive\.org", parsed.netloc)
+        and parsed.path == "/view_archive.php"
+    ):
+        try:
+            pairs = parse_qsl(
+                parsed.query, strict_parsing=True, max_num_fields=2, errors="strict"
+            )
+        except ValueError as exc:
+            raise ValueError("Unexpected catalogue origin") from exc
+        query = dict(pairs)
+        if (
+            len(pairs) != 2
+            or set(query) != {"archive", "file"}
+            or not re.fullmatch(
+                r"/[0-9]{1,3}/items/l_covers_([0-9]{4})/l_covers_\1_[0-9]{2}\.zip",
+                query["archive"],
+            )
+            or not re.fullmatch(r"[0-9]{10}-L\.jpg", query["file"])
+        ):
+            raise ValueError("Unexpected catalogue origin")
+        paths[parsed.netloc] = r"/view_archive\.php"
     if (
         parsed.scheme != "https"
         or parsed.netloc not in paths

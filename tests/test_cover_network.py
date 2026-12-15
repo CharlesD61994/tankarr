@@ -9,10 +9,16 @@ ARCHIVE = (
     "https://archive.org/download/l_covers_0014/l_covers_0014_99.zip/0014998083-L.jpg"
 )
 MIRROR = ARCHIVE.replace("archive.org/download", "ia801234.us.archive.org/11/items")
+VIEW_ARCHIVE = (
+    "https://ia800505.us.archive.org/view_archive.php"
+    "?archive=/35/items/l_covers_0014/l_covers_0014_99.zip"
+    "&file=0014998083-L.jpg"
+)
 
 
 @pytest.mark.asyncio
-async def test_naruto_fallback(monkeypatch):
+@pytest.mark.parametrize("mirror", [MIRROR, VIEW_ARCHIVE])
+async def test_naruto_fallback(monkeypatch, mirror):
     calls = []
     image = picture(902, 1300)
     monkeypatch.setenv("TANKARR_GOOGLE_BOOKS_API_KEY", "local-secret")
@@ -44,8 +50,8 @@ async def test_naruto_fallback(monkeypatch):
             assert str(request.url).endswith(ISBN + "-L.jpg?default=false")
             return httpx.Response(302, headers={"Location": ARCHIVE})
         if str(request.url) == ARCHIVE:
-            return httpx.Response(302, headers={"Location": MIRROR})
-        assert str(request.url) == MIRROR
+            return httpx.Response(302, headers={"Location": mirror})
+        assert str(request.url) == mirror
         return httpx.Response(200, content=image)
 
     client = httpx.AsyncClient
@@ -65,7 +71,7 @@ async def test_naruto_fallback(monkeypatch):
         "openlibrary.org",
         "covers.openlibrary.org",
         "archive.org",
-        "ia801234.us.archive.org",
+        httpx.URL(mirror).host,
     ]
 
 
@@ -200,3 +206,43 @@ async def test_no_extra_images_in_metadata_only_mode(monkeypatch):
         Options(providers=["Open Library"]),
     )
     assert rows[0]["verified"] and not rows[0]["digest"]
+
+
+def test_view_archive_only_as_redirect():
+    assert origin(VIEW_ARCHIVE, redirected=True) == "ia800505.us.archive.org"
+    encoded = VIEW_ARCHIVE.replace("/35/items/", "%2F35%2Fitems%2F")
+    assert origin(encoded, redirected=True) == "ia800505.us.archive.org"
+    with pytest.raises(ValueError):
+        origin(VIEW_ARCHIVE)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        VIEW_ARCHIVE.replace("https:", "http:"),
+        VIEW_ARCHIVE.replace("ia800505.us.archive.org", "archive.org"),
+        VIEW_ARCHIVE.replace("ia800505.us.archive.org", "127.0.0.1"),
+        VIEW_ARCHIVE.replace(
+            "ia800505.us.archive.org", "ia800505.us.archive.org.evil.test"
+        ),
+        VIEW_ARCHIVE.replace(
+            "ia800505.us.archive.org", "ia800505.us.archive.org:443"
+        ),
+        VIEW_ARCHIVE.replace("/view_archive.php", "/other.php"),
+        VIEW_ARCHIVE.replace("/35/items/", "/35/items/../"),
+        VIEW_ARCHIVE.replace("/35/items/", "/35/items/%2e%2e/"),
+        VIEW_ARCHIVE.replace("l_covers_0014_99.zip", "l_covers_0015_99.zip"),
+        VIEW_ARCHIVE.replace("l_covers_0014_99.zip", "arbitrary.zip"),
+        VIEW_ARCHIVE.replace("0014998083-L.jpg", "../0014998083-L.jpg"),
+        VIEW_ARCHIVE.replace("0014998083-L.jpg", "%2Fetc%2Fpasswd"),
+        VIEW_ARCHIVE.replace("0014998083-L.jpg", "0014998083-S.jpg"),
+        VIEW_ARCHIVE.split("&")[0],
+        VIEW_ARCHIVE + "&file=0014998083-L.jpg",
+        VIEW_ARCHIVE + "&extra=1",
+        VIEW_ARCHIVE + "#fragment",
+        VIEW_ARCHIVE.replace("&file=", "&archive="),
+    ],
+)
+def test_reject_unsafe_view_archive(url):
+    with pytest.raises(ValueError):
+        origin(url, redirected=True)
