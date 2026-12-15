@@ -5208,3 +5208,10 @@ select.input option {
 .map-identities { overflow-wrap: anywhere; }
 .map-identities ul { padding-inline-start: 1.1em; max-height: 34dvh; overflow-y: auto; }
 .map-identities code { user-select: all; }
+
+/* Catalogue notices without images must use the entire available width. */
+.portable-covers .cover-result { display: grid; grid-template-columns: 90px minmax(0, 1fr); align-items: start; width: 100%; }
+.portable-covers .cover-result-text-only { grid-template-columns: minmax(0, 1fr); }
+.portable-covers .cover-result > div { width: 100%; overflow-wrap: anywhere; }
+.portable-covers .cover-result > .btn { grid-column: 1 / -1; }
+.portable-covers .cover-result > div > .btn { display: block; margin-top: 8px; }

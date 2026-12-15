@@ -7,7 +7,7 @@ from PIL import Image, ImageChops, ImageStat
 
 from tankarr.archive import MAX_COMIC_INFO_BYTES
 from tankarr.assemble import _image_members
-from tankarr.cover_search import inspect_image, norm, publisher
+from tankarr.cover_search import blockers, inspect_image, norm, publisher
 from tankarr.portable import XML, owned, parse
 
 
@@ -97,3 +97,36 @@ def compatible(image, choice, titles, volume):
             )
         )
     )
+
+
+
+def matching_reference(path, options, rows, titles, volume, image_for_digest):
+    """Use small verified images only as evidence, never as replacement art."""
+    candidates = [r for r in rows if r.get("verified") and r.get("digest")]
+    if not candidates or len({r["isbn"] for r in candidates}) != 1:
+        return None
+    # Do not override a higher-resolution disagreement or an uncertain reference.
+    if any(
+        r["level"] or blockers(r) or r["width"] < 256 or r["height"] < 384
+        for r in candidates
+    ):
+        return None
+    matched = None
+    for row in candidates:
+        try:
+            first = existing(path, options, image_for_digest(row["digest"]))
+        except (ValueError, OSError, zipfile.BadZipFile):
+            return None
+        if (
+            not first
+            or not first["level"]
+            or blockers(first)
+            or first["width"] < row["width"]
+            or first["height"] < row["height"]
+            or not compatible(first, row, titles, volume)
+        ):
+            return None
+        if matched and matched[0]["digest"] != first["digest"]:
+            return None
+        matched = first, row
+    return matched

@@ -632,3 +632,48 @@ def test_recompressed_front_requires_matching_edition(book, lang, volume, verifi
     current = existing(book, Options(), full.getvalue())
     assert current["similar"] and not current["exact"] and current["level"] == 0
     assert compatible(current, row(), ["Example"], "1") == verified
+
+
+
+@pytest.mark.parametrize("edition_ok", [True, False])
+def test_small_reference_never_replaces_existing_cover(book, edition_ok):
+    from PIL import ImageDraw
+
+    from tankarr.existing_cover import matching_reference
+
+    image = Image.new("RGB", (1200, 1800), "red")
+    draw = ImageDraw.Draw(image)
+    for i in range(20):
+        draw.ellipse(
+            (i * 28, i * 40, 1200 - i * 28, 1800 - i * 40),
+            fill="black" if i % 2 else "white",
+        )
+    full = io.BytesIO()
+    small = io.BytesIO()
+    image.save(full, "JPEG", quality=95)
+    image.resize((333, 500)).save(small, "JPEG", quality=95)
+    options = Options()
+    reference = {
+        **row(),
+        **inspect_image(small.getvalue(), options),
+        "verified": True,
+    }
+    assert reference["level"] == 0 and not best([reference])
+    with zipfile.ZipFile(book, "w") as z:
+        z.writestr("1.jpg", full.getvalue())
+        language = "en" if edition_ok else "ja"
+        z.writestr(
+            "ComicInfo.xml",
+            f"<ComicInfo><Series>Example</Series><LanguageISO>{language}</LanguageISO>"
+            f"<Number>12</Number><GTIN>{ISBN}</GTIN></ComicInfo>",
+        )
+    before = sha256(book)
+    matched = matching_reference(
+        book, options, [reference], ["Example"], "12", lambda _: small.getvalue()
+    )
+    assert bool(matched) == edition_ok
+    assert sha256(book) == before
+    assert not matching_reference(
+        book, options, [{**reference, "verified": False}],
+        ["Example"], "12", lambda _: small.getvalue()
+    )

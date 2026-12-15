@@ -74,6 +74,7 @@ export function BookCovers({
   const [showExcluded, setShowExcluded] = useState(false);
   const [betterOnly, setBetterOnly] = useState(false);
   const [minimumOnly, setMinimumOnly] = useState(false);
+  const [imagesOnly, setImagesOnly] = useState(false);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [isbn, setIsbn] = useState("");
@@ -83,11 +84,12 @@ export function BookCovers({
   const excludedCount = rows.filter((r) => r.relevant === false).length;
   const first = state?.first;
   const visible = rows.filter((r) => {
+    if (imagesOnly && !r.digest) return false;
     if (r.relevant === false) return showExcluded;
     if (minimumOnly && (!r.digest || r.quality === "below minimum")) return false;
     if (betterOnly && first && (!r.digest || r.width < first.width || r.height < first.height || (r.width === first.width && r.height === first.height))) return false;
     return true;
-  });
+  }).sort((a, b) => Number(b.relevant !== false) - Number(a.relevant !== false) || Number(!!b.digest) - Number(!!a.digest));
   useEffect(() => {
     let active = true;
     void call<CoverState>(id, "state", { volume })
@@ -186,6 +188,7 @@ export function BookCovers({
       <p role="status">{busy ? "Working…" : status}</p>
       {rows.length > 0 && <div className="portable-covers">
         <p>{visible.length} of {rows.length} catalogue results shown.</p>
+        <label><input type="checkbox" checked={imagesOnly} onChange={(e) => setImagesOnly(e.target.checked)} /> Show results with cover images only</label>
         <label><input type="checkbox" checked={minimumOnly} onChange={(e) => setMinimumOnly(e.target.checked)} /> Hide covers below minimum resolution</label>
         {first && <label><input type="checkbox" checked={betterOnly} onChange={(e) => setBetterOnly(e.target.checked)} /> Higher resolution than existing cover only</label>}
         {excludedCount > 0 && <label><input type="checkbox" checked={showExcluded} onChange={(e) => setShowExcluded(e.target.checked)} /> Show excluded catalogue records ({excludedCount})</label>}
@@ -194,7 +197,7 @@ export function BookCovers({
       {visible.map((r, i) => {
         const src = serverUrl("/api/covers/preview/" + r.digest);
         return (
-          <div className="artwork-upload-row" key={i}>
+          <div className={`artwork-upload-row cover-result${r.digest ? "" : " cover-result-text-only"}`} key={`${r.provider}:${r.isbn}:${r.title}:${r.digest}:${i}`}>
             {r.digest && <a href={src} target="_blank" rel="noreferrer">
               <img loading="lazy" width="90" src={src} alt="Full resolution preview" />
             </a>}

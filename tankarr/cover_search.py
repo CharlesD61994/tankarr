@@ -299,7 +299,7 @@ def best(rows):
 
 
 def google_url(links):
-    for size in ("extraLarge", "large", "medium", "small", "thumbnail"):
+    for size in ("extraLarge", "large", "medium", "small", "thumbnail", "smallThumbnail"):
         raw = links.get(size)
         if not isinstance(raw, str):
             continue
@@ -857,10 +857,10 @@ class Catalogue:
                 errors.add(row["provider"])
         rows.sort(
             key=lambda r: (
-                r["verified"],
                 r["relevant"],
-                describes(r, titles, volume, edition, book),
                 bool(r["digest"]),
+                r["verified"],
+                describes(r, titles, volume, edition, book),
                 not blockers(r),
                 r["level"],
                 r["width"] * r["height"],

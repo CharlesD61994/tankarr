@@ -112,3 +112,26 @@ it("hides excluded catalogue records by default and never offers them for select
   fireEvent.click(screen.getByText("Hide covers below minimum resolution"));
   expect(screen.queryByText("Naruto Vol. 2")).toBeNull();
 });
+
+
+it("prioritizes image results and expands metadata-only notices", async () => {
+  vi.mocked(request)
+    .mockResolvedValueOnce({ status: "separate", isbn: "" })
+    .mockResolvedValueOnce({
+      errors: [],
+      rows: [
+        { title: "Metadata record", provider: "Google Books", digest: "", verified: true, relevant: true, volume: "1" },
+        { title: "Image record", provider: "Open Library", digest: "fixture", relevant: true, width: 333, height: 500, size: 50000, quality: "below minimum", defects: [], volume: "1" },
+      ],
+    });
+  render(<BookCovers id="example" volume="1" />);
+  await screen.findByText("separate");
+  fireEvent.click(screen.getByText("Search and choose cover"));
+  const metadata = await screen.findByText("Metadata record");
+  const image = screen.getByText("Image record");
+  expect(metadata.closest(".cover-result-text-only")).not.toBeNull();
+  expect(image.compareDocumentPosition(metadata) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(screen.getByText("Show results with cover images only"));
+  expect(screen.queryByText("Metadata record")).toBeNull();
+  expect(screen.getByText("Image record")).toBeTruthy();
+});

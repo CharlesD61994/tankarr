@@ -24,7 +24,7 @@ from tankarr.cover_search import (
     isbn13,
     publisher,
 )
-from tankarr.existing_cover import compatible, existing
+from tankarr.existing_cover import compatible, existing, matching_reference
 from tankarr.portable import edit, original_page, owned, save_original
 
 logger = logging.getLogger(__name__)
@@ -392,6 +392,32 @@ class Covers:
                 rows, errors = await self.search(mid, vol)
             choice = best(rows)
             if not choice:
+                # The replacement threshold does not apply to visual evidence.
+                # Keep the original bytes, but only with verified edition metadata
+                # and the same conservative first-page matching rules.
+                async with self.meta._series_lock(mid), self.service._mutation_lock:
+                    self.service.assert_mutations_allowed()
+                    if (
+                        self.snapshot(mid, vol) != snapshot
+                        or self.book(mid, vol)[0] != initial
+                    ):
+                        return REVIEW
+                    if await asyncio.to_thread(self.protected, manga, vol):
+                        return "protected"
+                    match = await asyncio.to_thread(
+                        matching_reference,
+                        initial_path,
+                        options,
+                        rows,
+                        [manga["title"], self.profile(mid).english_title],
+                        vol,
+                        self.catalogue.image,
+                    )
+                    if match:
+                        first, reference = match
+                        return await asyncio.to_thread(
+                            self.keep, mid, vol, reference, first["digest"]
+                        )
                 verified = [r for r in rows if r["verified"]]
                 if any(r["digest"] and not r["level"] for r in verified):
                     return "Low-resolution cover"
