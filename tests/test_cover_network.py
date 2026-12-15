@@ -246,3 +246,68 @@ def test_view_archive_only_as_redirect():
 def test_reject_unsafe_view_archive(url):
     with pytest.raises(ValueError):
         origin(url, redirected=True)
+
+
+LEGACY_ARCHIVE = (
+    "https://archive.org/download/olcovers86/olcovers86-L.zip/863160-L.jpg"
+)
+LEGACY_VIEW = (
+    "https://ia801407.us.archive.org/view_archive.php"
+    "?archive=/11/items/olcovers86/olcovers86-L.zip&file=863160-L.jpg"
+)
+LEGACY_COVER = "https://covers.openlibrary.org/b/id/863160-L.jpg?default=false"
+
+
+@pytest.mark.asyncio
+async def test_legacy_cover_redirect_chain(monkeypatch):
+    cat = Catalogue()
+    calls = []
+    image = picture(902, 1300)
+
+    def respond(request):
+        cat.next_request = 0
+        calls.append(str(request.url))
+        if str(request.url) == LEGACY_COVER:
+            return httpx.Response(302, headers={"Location": LEGACY_ARCHIVE})
+        if str(request.url) == LEGACY_ARCHIVE:
+            return httpx.Response(302, headers={"Location": LEGACY_VIEW})
+        assert str(request.url) == LEGACY_VIEW
+        return httpx.Response(200, content=image)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: client(transport=httpx.MockTransport(respond), **kw),
+    )
+    assert await cat.fetch(LEGACY_COVER) == image
+    assert calls == [LEGACY_COVER, LEGACY_ARCHIVE, LEGACY_VIEW]
+
+
+@pytest.mark.parametrize("url", [LEGACY_ARCHIVE, LEGACY_VIEW])
+def test_legacy_archive_only_as_redirect(url):
+    assert origin(url, redirected=True) == httpx.URL(url).host
+    with pytest.raises(ValueError):
+        origin(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        LEGACY_ARCHIVE.replace("olcovers86-L.zip", "olcovers87-L.zip"),
+        LEGACY_ARCHIVE.replace("863160-L.jpg", "../863160-L.jpg"),
+        LEGACY_ARCHIVE.replace("863160-L.jpg", "863160-M.jpg"),
+        LEGACY_ARCHIVE.replace("archive.org", "127.0.0.1"),
+        LEGACY_VIEW.replace("olcovers86-L.zip", "olcovers87-L.zip"),
+        LEGACY_VIEW.replace("olcovers86-L.zip", "other.zip"),
+        LEGACY_VIEW.replace("863160-L.jpg", "%2e%2e%2f863160-L.jpg"),
+        LEGACY_VIEW.replace("863160-L.jpg", "863160-M.jpg"),
+        LEGACY_VIEW.replace("ia801407.us.archive.org", "other.archive.org"),
+        LEGACY_VIEW + "&extra=1",
+        LEGACY_VIEW + "&file=863160-L.jpg",
+        LEGACY_VIEW.replace("https:", "http:"),
+    ],
+)
+def test_reject_unsafe_legacy_archive(url):
+    with pytest.raises(ValueError):
+        origin(url, redirected=True)

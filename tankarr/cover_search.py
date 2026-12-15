@@ -368,7 +368,9 @@ def origin(url, *, redirected=False):
         r"(?:archive\.org|(?:ia|dn)[0-9]{3,8}\.us\.archive\.org)", parsed.netloc
     ):
         paths[parsed.netloc] = (
-            r"/(?:download|[0-9]{1,3}/items)/l_covers_([0-9]{4})/l_covers_\1_[0-9]{2}\.zip/[0-9]{10}-L\.jpg"
+            r"/(?:download|[0-9]{1,3}/items)/"
+            r"(?:l_covers_([0-9]{4})/l_covers_\1_[0-9]{2}\.zip/[0-9]{10}-L\.jpg"
+            r"|olcovers([0-9]{1,6})/olcovers\2-L\.zip/[0-9]{1,10}-L\.jpg)"
         )
     # Internet Archive may redirect a ZIP member to its mirror extraction
     # endpoint. Permit only the two cover-specific parameters, never arbitrary
@@ -388,11 +390,22 @@ def origin(url, *, redirected=False):
         if (
             len(pairs) != 2
             or set(query) != {"archive", "file"}
-            or not re.fullmatch(
-                r"/[0-9]{1,3}/items/l_covers_([0-9]{4})/l_covers_\1_[0-9]{2}\.zip",
-                query["archive"],
+            or not (
+                (
+                    re.fullmatch(
+                        r"/[0-9]{1,3}/items/l_covers_([0-9]{4})/l_covers_\1_[0-9]{2}\.zip",
+                        query["archive"],
+                    )
+                    and re.fullmatch(r"[0-9]{10}-L\.jpg", query["file"])
+                )
+                or (
+                    re.fullmatch(
+                        r"/[0-9]{1,3}/items/olcovers([0-9]{1,6})/olcovers\1-L\.zip",
+                        query["archive"],
+                    )
+                    and re.fullmatch(r"[0-9]{1,10}-L\.jpg", query["file"])
+                )
             )
-            or not re.fullmatch(r"[0-9]{10}-L\.jpg", query["file"])
         ):
             raise ValueError("Unexpected catalogue origin")
         paths[parsed.netloc] = r"/view_archive\.php"
