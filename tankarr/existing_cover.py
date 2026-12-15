@@ -3,7 +3,7 @@
 import io
 import zipfile
 
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageOps, ImageStat
 
 from tankarr.archive import MAX_COMIC_INFO_BYTES
 from tankarr.assemble import _image_members
@@ -14,6 +14,43 @@ from tankarr.portable import XML, owned, parse
 def sample(data):
     with Image.open(io.BytesIO(data)) as im:
         return im.convert("RGB").resize((48, 64))
+
+
+def normalized_samples(data):
+    """Bounded grayscale alignment variants; never used as edition proof."""
+    with Image.open(io.BytesIO(data)) as im:
+        gray = im.convert("L")
+        gray.thumbnail((160, 240))
+    w, h = gray.size
+    boxes = {(0, 0, w, h)}
+    # Try modest crops for scanner borders and framing differences.
+    for fraction in (0.025, 0.05, 0.075):
+        x, y = round(w * fraction), round(h * fraction)
+        boxes.update(((x, y, w-x, h-y), (0, y, w, h-y),
+                      (x, 0, w-x, h), (0, 0, w, h-y), (0, y, w, h)))
+    variants = []
+    for box in sorted(boxes):
+        sample = ImageOps.autocontrast(gray.crop(box), cutoff=1).resize((48, 64))
+        thumb = sample.resize((13, 16))
+        pixels = list(thumb.getdata())
+        dhash = sum(
+            (pixels[y*13+x] > pixels[y*13+x+1]) << (y*12+x)
+            for y in range(16) for x in range(12)
+        )
+        variants.append((sample, dhash))
+    return variants
+
+
+def normalized_comparison(left, right):
+    scores = []
+    for a, ah in normalized_samples(left):
+        for b, bh in normalized_samples(right):
+            distance = (ah ^ bh).bit_count()
+            rms = ImageStat.Stat(ImageChops.difference(a, b)).rms[0]
+            scores.append((distance, rms))
+    # Require BOTH complementary measures for the same alignment.
+    distance, rms = min(scores, key=lambda score: max(score[0]/28, score[1]/30))
+    return {"normalized_hash_distance": distance, "normalized_gray_rms": round(rms, 2)}
 
 
 def existing(path, options, reference=None, *, preview=None):
@@ -76,8 +113,14 @@ def existing(path, options, reference=None, *, preview=None):
             )
             # Advisory only: resized, mildly cropped or differently coloured scans.
             # These are heuristic thresholds, not a calibrated probability.
+            normalized = normalized_comparison(data, reference)
+            image["comparison"].update(normalized)
             image["likely_similar"] = image["similar"] or (
                 aspect < 0.05 and distance <= 24 and detail > 3 and rms < 24
+            ) or (
+                aspect < 0.05 and detail > 6 and distance <= 40
+                and normalized["normalized_hash_distance"] <= 28
+                and normalized["normalized_gray_rms"] <= 30
             )
         return image
 
@@ -112,7 +155,7 @@ def compatible(image, choice, titles, volume):
     )
 
 
-def assess_reference(path, options, rows, titles, volume, image_for_digest):
+def assess_reference(path, options, rows, titles, volume, image_for_digest, *, series_publisher=None):
     """Assess recognition independently of replacement resolution. Never write the CBZ."""
     verified = [r for r in rows if r.get("verified")]
     candidates = [r for r in verified if r.get("digest")]
@@ -154,6 +197,14 @@ def assess_reference(path, options, rows, titles, volume, image_for_digest):
             **first["comparison"],
         })
         conflicts = metadata_conflicts(first, row, titles, volume)
+        meta = first.get("metadata", {})
+        # Only known assembly fallback, without a conflicting ISBN, is advisory.
+        # This does not make compatible() true or certify the edition.
+        fallback = "CBZ publisher differs from catalogue"
+        if (fallback in conflicts and series_publisher and not meta.get("GTIN")
+                and publisher(meta.get("Publisher")) == publisher(series_publisher)):
+            conflicts.remove(fallback)
+            reasons.append("CBZ publisher is the work-level catalogue imprint; edition unconfirmed")
         if conflicts:
             report["metadata_conflict"] = True
             reasons.extend(conflicts)
@@ -176,6 +227,7 @@ def assess_reference(path, options, rows, titles, volume, image_for_digest):
     hard = any(
         reason not in (
             "CBZ ISBN missing", "CBZ volume number missing",
+            "CBZ publisher is the work-level catalogue imprint; edition unconfirmed",
             "Images look similar but differ beyond strict verification thresholds",
         )
         for reason in reasons

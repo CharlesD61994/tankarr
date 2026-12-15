@@ -416,6 +416,10 @@ class Covers:
                     [manga["title"], self.profile(mid).english_title],
                     vol,
                     self.catalogue.image,
+                    series_publisher=(
+                        ((self.db.get_series_metadata(mid) or {}).get("data") or {}).get("publisher")
+                        if initial["provider"] == "assembled" else None
+                    ),
                 )
                 check_key = f"covers.check.{mid}.{vol}"
                 check = json.loads(self.db.get_setting(check_key) or "{}")

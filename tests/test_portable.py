@@ -805,3 +805,30 @@ def test_recognition_requires_reference_image(book):
     assert match is None
     assert report["status"] == "review edition or quality"
     assert "no reference image" in report["reasons"][0]
+
+
+def test_work_level_publisher_is_advisory_only_for_known_assembly(book):
+    from PIL import ImageDraw
+    from tankarr.existing_cover import assess_reference
+
+    im = Image.new("RGB", (800, 1200), "red")
+    draw = ImageDraw.Draw(im)
+    for i in range(16):
+        draw.ellipse((i*20, i*28, 800-i*20, 1200-i*28),
+                     fill="black" if i % 2 else "white")
+    full, small = io.BytesIO(), io.BytesIO()
+    im.save(full, "JPEG", quality=95)
+    im.resize((333, 500)).save(small, "JPEG", quality=95)
+    with zipfile.ZipFile(book, "w") as z:
+        z.writestr("1.jpg", full.getvalue())
+        z.writestr("ComicInfo.xml", "<ComicInfo><Series>Example</Series><Number>12</Number>"
+                   "<LanguageISO>en</LanguageISO><Publisher>Original Press</Publisher></ComicInfo>")
+    ref = {**row(), **inspect_image(small.getvalue(), Options()), "verified": True}
+    args = (book, Options(), [ref], ["Example"], "12", lambda _: small.getvalue())
+    before = sha256(book)
+    report, match = assess_reference(*args, series_publisher="Original Press")
+    assert report["status"] == "Existing cover likely correct"
+    assert match is None and not report["metadata_conflict"]
+    report, match = assess_reference(*args)
+    assert report["metadata_conflict"] and match is None
+    assert sha256(book) == before
