@@ -108,3 +108,43 @@ def test_collision_and_interrupted_publication(complete_book, reader, monkeypatc
     with pytest.raises(ValueError, match="changed"):
         job.sync()
     assert all(path.exists() for path in paths)
+
+
+def test_preferences_preview_activation_and_persistence(reader, complete_book):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from tankarr.publication import register_publication
+
+    job, root = reader
+    db, service, *_ = complete_book
+    app = FastAPI()
+    register_publication(app, service, job.batch)
+    with TestClient(app) as client:
+        url = "/api/library/publication"
+        mid = "manga-1"
+        preferences = {"management": "volumes", "publication": "chapters"}
+        saved = client.post(
+            url, json=dict(action="save", manga_id=mid, options=preferences)
+        )
+        assert saved.status_code == 200 and saved.json()["options"] == preferences
+        db.close()
+        assert (
+            client.post(url, json=dict(action="status", manga_id=mid)).json()[
+                "effective"
+            ]["management"]
+            == "volumes"
+        )
+        preview = client.post(url, json=dict(action="preview")).json()
+        assert len(preview["write"]) == 3 and not list(root.iterdir())
+        assert (
+            client.post(
+                url, json=dict(action="activate", snapshot="invalid")
+            ).status_code
+            == 409
+        )
+        assert not list(root.iterdir())
+        assert client.post(
+            url, json=dict(action="activate", snapshot=preview["snapshot"])
+        ).json()["active"]
+        assert len(list(root.rglob("*.cbz"))) == 3

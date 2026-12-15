@@ -2212,7 +2212,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     # collide with another source at startup and prevent both
                     # the worker and imports from ever starting.
                     await service.reconcile_persisted_explicit_chapters()
-                    reader_gates_startup = getattr(
+                    reader_gates_startup = not publication.active and getattr(
                         service.komga, "gates_readiness", True
                     )
                     organization = await service.organize_library(
@@ -2322,7 +2322,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         service.covers.retry_loop(), name="tankarr-cover-retries"
                     ),
                     asyncio.create_task(
-                        publication.loop(), name="tankarr-book-publication"
+                        publication.loop(lambda: worker.status()["running"]),
+                        name="tankarr-book-publication",
                     ),
                     asyncio.create_task(library_maintenance_loop()),
                     asyncio.create_task(
@@ -3530,13 +3531,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/manga/{manga_id}/units")
     async def series_units(manga_id: str):
         try:
-            return await run_api_blocking(
+            units = await run_api_blocking(
                 load_series_units,
                 database,
                 manga_id,
                 str(getattr(settings, "preferred_unit", "volumes") or "volumes"),
                 sync=True,
             )
+            if publication.active:
+                published = await run_api_blocking(publication.published, manga_id)
+                for book in units["books"]:
+                    if book["owned"]:
+                        book["publication"] = (
+                            "Published to library"
+                            if book["volume"] in published
+                            else "Waiting for publication"
+                        )
+            for book in units["books"]:
+                if (manga_id, book["volume"]) in getattr(service, "assembling", set()):
+                    book["publication"] = "Assembling"
+            return units
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Series not found") from exc
 

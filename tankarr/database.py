@@ -8834,10 +8834,11 @@ class Database:
                    sm.data_json AS metadata_json
             FROM series_chapter_map cm
             LEFT JOIN series_metadata sm ON sm.manga_id=cm.manga_id
-            WHERE cm.manga_id=?
+            WHERE cm.manga_id=? AND (? OR cm.source='operator' OR NOT EXISTS (
+               SELECT 1 FROM setting WHERE key='books.map.' || cm.manga_id))
             ORDER BY exact DESC, volumes, chapters
             """,
-            (manga_id,),
+            (manga_id, raw),
         ).fetchall()
         entries = [
             MapEntry(

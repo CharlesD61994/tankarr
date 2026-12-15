@@ -131,7 +131,18 @@ class Publication:
                 for r in c.execute("SELECT name,record FROM reader_file")
             }
 
-    def plan(self):
+    def published(self, mid):
+        with self.db.connect() as c:
+            return [
+                r[0]
+                for r in c.execute(
+                    """SELECT json_extract(record,'$.volume') FROM reader_file
+              WHERE json_extract(record,'$.mid')=? AND json_extract(record,'$.book')=1""",
+                    (mid,),
+                )
+            ]
+
+    def plan(self, only=None):
         root = self.directory()
         library = self.service._library_root()
         marker = root / ".tankarr-reader"
@@ -158,6 +169,9 @@ class Publication:
                     "SELECT DISTINCT manga_id FROM chapter_release WHERE downloaded=1 ORDER BY manga_id"
                 )
             ]
+        if only is not None:
+            old = {n: r for n, r in old.items() if r["mid"] in only}
+            mids = [m for m in mids if m in only]
         for mid in mids:
             mode = modes(self.db, mid)["publication"]
             manga = self.db.get_manga(mid, include_logical_counts=False)
@@ -283,10 +297,10 @@ class Publication:
             self.db.save_setting("reader.scan", "1")
             self.db.delete_setting(PENDING)
 
-    def sync(self, snapshot=None):
+    def sync(self, snapshot=None, only=None):
         self.service.assert_mutations_allowed()
         self.recover()
-        plan = self.plan()
+        plan = self.plan(only)
         root = self.directory()
         if snapshot is not None and plan["snapshot"] != snapshot:
             raise ValueError("Library changed. Preview again.")
@@ -374,13 +388,14 @@ class Publication:
             self.service.assert_mutations_allowed()
             if full and hasattr(self.service, "covers"):
                 await self.recover_covers()
+            only = (
+                None
+                if full or any(m == "*" for m, _ in events)
+                else {m for m, _ in events}
+            )
             if self.service.settings.assemble_books_automatically:
                 self.status = "Assembly queued"
-                result = await self.batch.run_automatic(
-                    only=None
-                    if full or any(m == "*" for m, _ in events)
-                    else {m for m, _ in events}
-                )
+                result = await self.batch.run_automatic(only=only)
                 self.status = (
                     f"Assembled {result['assembled']} · {len(result['errors'])} errors"
                 )
@@ -390,17 +405,19 @@ class Publication:
                 async with self.service._mutation_lock:
                     if getattr(self.service, "assembling", set()):
                         return
-                    await self.batch.assembler._finish_thread(self.sync)
+                    await self.batch.assembler._finish_thread(self.sync, None, only)
             with self.db.connect() as c:
                 c.executemany(
                     "DELETE FROM book_event WHERE manga_id=? AND generation=?", events
                 )
         await self.scan()
 
-    async def loop(self):
+    async def loop(self, ready):
         recovery = 0
         while True:
             await asyncio.sleep(5)
+            if not ready():
+                continue
             try:
                 full = time.monotonic() >= recovery
                 if full:
@@ -418,6 +435,8 @@ def register_publication(app, service, batch):
     @app.post("/api/library/publication")
     async def publication(body: dict):
         mid = body.get("manga_id") or ""
+        if not isinstance(mid, str):
+            raise HTTPException(422, "Invalid series ID")
         db = job.db
         if mid:
             try:
@@ -459,16 +478,14 @@ def register_publication(app, service, batch):
                             for k in ("snapshot", "write", "retire", "staged")
                         }
                     await batch.assembler._finish_thread(job.sync, body["snapshot"])
-            files = job.files()
+            published = await asyncio.to_thread(job.published, mid) if mid else []
             return dict(
                 options=json.loads(db.get_setting(key) or "{}"),
                 effective=modes(db, mid),
                 active=job.active,
                 configured=bool(job.root),
                 status=job.status,
-                published=[
-                    r["volume"] for r in files.values() if r["book"] and r["mid"] == mid
-                ],
+                published=published,
             )
         except (KeyError, ValueError, OSError) as exc:
             raise HTTPException(
