@@ -40,7 +40,10 @@ type Config = {
 };
 type CoverState = {
   ready?: boolean;
-  check?: {time?: number; errors?: string[]};
+  check?: {time?: number; errors?: string[]; comparison?: {
+    status: string; reasons: string[];
+    comparisons: {provider: string; aspect_difference_pct: number; hash_distance: number; rgb_rms: number; reference_width: number; reference_height: number}[];
+  }};
   first?: Candidate & { managed: boolean; front?: string[] };
   status: string;
   isbn: string;
@@ -188,6 +191,15 @@ export function BookCovers({
         Restore recovers the original pages and keeps the separate poster.
       </small>
       <p role="status">{busy ? "Working…" : status}</p>
+      {!busy && state?.check?.comparison && <div className="portable-covers">
+        <strong>Existing cover comparison</strong>
+        <p className="muted small">{state.check.comparison.status}</p>
+        {state.check.comparison.reasons.map((reason, i) => <p className="muted small" key={i}>{reason}</p>)}
+        {state.check.comparison.comparisons.map((c, i) => <p className="muted small" key={i}>
+          {c.provider} · {c.reference_width} × {c.reference_height} · aspect difference {c.aspect_difference_pct}% · hash distance {c.hash_distance}/192 · RGB difference {c.rgb_rms}
+        </p>)}
+        {state.check.comparison.status === "Existing cover likely correct" && <p className="muted small">Advisory only. The CBZ is unchanged; review and approve the existing cover manually if correct.</p>}
+      </div>}
       {rows.length > 0 && <div className="portable-covers">
         <p>{visible.length} of {rows.length} catalogue results shown.</p>
         <label><input type="checkbox" checked={imagesOnly} onChange={(e) => setImagesOnly(e.target.checked)} /> Show results with cover images only</label>

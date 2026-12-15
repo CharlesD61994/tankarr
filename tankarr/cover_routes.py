@@ -25,7 +25,7 @@ from tankarr.cover_search import (
     isbn13,
     publisher,
 )
-from tankarr.existing_cover import compatible, existing, matching_reference
+from tankarr.existing_cover import assess_reference, compatible, existing
 from tankarr.portable import edit, original_page, owned, save_original
 
 logger = logging.getLogger(__name__)
@@ -401,36 +401,41 @@ class Covers:
             async with asyncio.timeout(105):
                 rows, errors = await self.search(mid, vol)
             choice = best(rows)
-            if not choice:
-                # The replacement threshold does not apply to visual evidence.
-                # Keep the original bytes, but only with verified edition metadata
-                # and the same conservative first-page matching rules.
-                async with self.meta._series_lock(mid), self.service._mutation_lock:
-                    self.service.assert_mutations_allowed()
-                    if (
-                        self.snapshot(mid, vol) != snapshot
-                        or self.book(mid, vol)[0] != initial
-                    ):
-                        return REVIEW
-                    if await asyncio.to_thread(self.protected, manga, vol):
-                        return "protected"
-                    match = await asyncio.to_thread(
-                        matching_reference,
-                        initial_path,
-                        options,
-                        rows,
-                        [manga["title"], self.profile(mid).english_title],
-                        vol,
-                        self.catalogue.image,
-                    )
-                    if match:
-                        first, reference = match
+            # Recognition is not conditional on finding replacement-quality artwork.
+            async with self.meta._series_lock(mid), self.service._mutation_lock:
+                self.service.assert_mutations_allowed()
+                if self.snapshot(mid, vol) != snapshot or self.book(mid, vol)[0] != initial:
+                    return REVIEW
+                if await asyncio.to_thread(self.protected, manga, vol):
+                    return "protected"
+                report, match = await asyncio.to_thread(
+                    assess_reference,
+                    initial_path,
+                    options,
+                    rows,
+                    [manga["title"], self.profile(mid).english_title],
+                    vol,
+                    self.catalogue.image,
+                )
+                check_key = f"covers.check.{mid}.{vol}"
+                check = json.loads(self.db.get_setting(check_key) or "{}")
+                check["comparison"] = report
+                check["comparison_archive"] = initial["library_sha256"]
+                check["comparison_profile"] = self.profile(mid).model_dump()
+                self.db.save_setting(check_key, json.dumps(check))
+                if match:
+                    first, reference = match
+                    if first["level"] and (not choice or reference["level"]):
                         return await asyncio.to_thread(
                             self.keep, mid, vol, reference, first["digest"]
                         )
+                if report["status"] == "Existing cover likely correct":
+                    # Never auto-replace or mark verified based on advisory evidence.
+                    return report["status"]
+            if not choice:
                 verified = [r for r in rows if r["verified"]]
                 if any(r["digest"] and not r["level"] for r in verified):
-                    return "Low-resolution cover"
+                    return REVIEW if report["comparisons"] else "Low-resolution cover"
                 if verified and not any(r["level"] for r in verified):
                     return "image unavailable"
                 if rows:
@@ -767,6 +772,14 @@ class Covers:
             )
         elif evidence.get("verified"):
             status = "Existing cover verified"
+        check = json.loads(self.db.get_setting(f"covers.check.{mid}.{vol}") or "{}")
+        if (
+            check.get("comparison_archive") != chapter["library_sha256"]
+            or check.get("comparison_profile") != self.profile(mid).model_dump()
+        ):
+            check.pop("comparison", None)
+        if not evidence and check.get("comparison", {}).get("status") == "Existing cover likely correct":
+            status = "Existing cover likely correct"
         return dict(
             isbn=reference or "",
             discovery=discovery if not reference else {},
@@ -774,7 +787,7 @@ class Covers:
             status=status,
             first=first,
             ready=ready,
-            check=json.loads(self.db.get_setting(f"covers.check.{mid}.{vol}") or "{}"),
+            check=check,
         )
 
 

@@ -738,3 +738,57 @@ async def test_automatic_keeps_high_resolution_original_with_small_reference(
     )
     assert sha256(path) == before
     assert covers.state(mid, "12")["embedded"]["verified"]
+
+
+@pytest.mark.parametrize(
+    "metadata,expected",
+    [
+        ("<Number>12</Number><GTIN>"+ISBN+"</GTIN>", "Existing cover verified"),
+        ("<Number>12</Number>", "Existing cover likely correct"),
+        ("<Number>99</Number>", "review edition or quality"),
+        ("<Number>12</Number><LanguageISO>ja</LanguageISO>", "review edition or quality"),
+    ],
+)
+def test_recognition_independent_of_replacement_quality(book, metadata, expected):
+    from PIL import ImageDraw
+
+    from tankarr.existing_cover import assess_reference
+
+    im = Image.new("RGB", (1200, 1800), "red")
+    draw = ImageDraw.Draw(im)
+    for i in range(20):
+        draw.ellipse(
+            (i * 28, i * 40, 1200 - i * 28, 1800 - i * 40),
+            fill="black" if i % 2 else "white",
+        )
+    full, small = io.BytesIO(), io.BytesIO()
+    im.save(full, "JPEG", quality=95)
+    im.resize((333, 500)).save(small, "JPEG", quality=95)
+    with zipfile.ZipFile(book, "w") as z:
+        z.writestr("1.jpg", full.getvalue())
+        z.writestr("ComicInfo.xml", "<ComicInfo><Series>Example</Series>" + metadata + "</ComicInfo>")
+    before = sha256(book)
+    reference = {
+        **row(), **inspect_image(small.getvalue(), Options()),
+        "provider": "Open Library", "verified": True,
+    }
+    assert not best([reference])
+    report, match = assess_reference(
+        book, Options(), [reference], ["Example"], "12", lambda _: small.getvalue()
+    )
+    assert report["status"] == expected
+    assert bool(match) == (expected == "Existing cover verified")
+    assert report["comparisons"]
+    assert sha256(book) == before
+
+
+def test_recognition_requires_reference_image(book):
+    from tankarr.existing_cover import assess_reference
+
+    report, match = assess_reference(
+        book, Options(), [{**row(), "digest": "", "verified": True}],
+        ["Example"], "12", lambda _: pytest.fail("No image to read")
+    )
+    assert match is None
+    assert report["status"] == "review edition or quality"
+    assert "no reference image" in report["reasons"][0]
