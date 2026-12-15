@@ -705,6 +705,25 @@ class BookAssembler:
         return result, retirement
 
     async def assemble(
+        self, manga_id, volume, confirmation_snapshot, *, prepared_upload_id=None
+    ):
+        if not hasattr(self.service, "assembling"):
+            self.service.assembling = set()
+        key = (manga_id, canonical_label(volume))
+        if key in self.service.assembling:
+            raise AssemblyConflict("Already assembling this book")
+        self.service.assembling.add(key)
+        try:
+            return await self._assemble(
+                manga_id,
+                volume,
+                confirmation_snapshot,
+                prepared_upload_id=prepared_upload_id,
+            )
+        finally:
+            self.service.assembling.discard(key)
+
+    async def _assemble(
         self,
         manga_id: str,
         volume: str,

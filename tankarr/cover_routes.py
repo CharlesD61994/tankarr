@@ -495,7 +495,13 @@ class Covers:
         try:
             if path and notify:
                 await self.service._sync_imported_path_with_komga(path)
-            if prepared and self.meta.komga is not None:
+            if (
+                prepared
+                and self.meta.komga is not None
+                and not getattr(
+                    getattr(self.service, "publication", None), "active", False
+                )
+            ):
                 await self.meta.sync_to_komga(mid, force=True)
         except Exception as exc:  # noqa: BLE001 - the local transaction already succeeded
             logger.warning(

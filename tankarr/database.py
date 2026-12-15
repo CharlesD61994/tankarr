@@ -1568,6 +1568,9 @@ class Database:
                     "WHERE future_monitoring_reason=?",
                     ("No download source linked yet", previous),
                 )
+            from tankarr.publication import install_events
+
+            install_events(connection)
             install_revision_triggers(connection)
             install_status_revision_triggers(connection)
             if previous_version < SCHEMA_VERSION:

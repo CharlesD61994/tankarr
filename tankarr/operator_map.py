@@ -471,6 +471,9 @@ class OperatorChapterMap:
             elif boundaries is None:
                 self.database.delete_setting(key)
             self.database.replace_chapter_map(manga_id, "operator", entries)
+            from tankarr.publication import enqueue
+
+            enqueue(self.database, manga_id)
             current = self._inputs(manga_id)
             response.update(self._response(current))
             response["chapter_index"] = build_chapter_index(

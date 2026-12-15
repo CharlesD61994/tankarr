@@ -8378,6 +8378,12 @@ class TankarrService:
         return removed
 
     async def _request_komga_scan(self, requested: bool) -> dict[str, Any]:
+        if getattr(getattr(self, "publication", None), "active", False):
+            return {
+                "requested": False,
+                "triggered": False,
+                "reason": "Reader scan deferred until publication",
+            }
         if not requested:
             return {"requested": False, "triggered": False}
         if bool(getattr(self.komga, "standalone", False)):
@@ -8397,6 +8403,12 @@ class TankarrService:
             }
 
     async def _sync_imported_path_with_komga(self, path: Path) -> dict[str, Any]:
+        if getattr(getattr(self, "publication", None), "active", False):
+            return {
+                "requested": False,
+                "triggered": False,
+                "reason": "Reader scan deferred until publication",
+            }
         root = self._library_root()
         relative = self._confined_library_path(path, root).relative_to(root).as_posix()
         if bool(getattr(self.komga, "standalone", False)):
@@ -8514,6 +8526,12 @@ class TankarrService:
         return result
 
     async def _request_komga_reconciliation(self, requested: bool) -> dict[str, Any]:
+        if getattr(getattr(self, "publication", None), "active", False):
+            return {
+                "requested": False,
+                "triggered": False,
+                "reason": "Reader scan deferred until publication",
+            }
         """Drain committed deletion receipts only after a guarded Komga scan."""
 
         if not requested:

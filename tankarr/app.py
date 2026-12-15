@@ -2321,6 +2321,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     asyncio.create_task(
                         service.covers.retry_loop(), name="tankarr-cover-retries"
                     ),
+                    asyncio.create_task(
+                        publication.loop(), name="tankarr-book-publication"
+                    ),
                     asyncio.create_task(library_maintenance_loop()),
                     asyncio.create_task(
                         translation_strip_loop(), name="tankarr-translation-strips"
@@ -6417,6 +6420,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_assembly_batch_routes(app, assembly_batch)
     monitor.book_assembly = assembly_batch
     app.state.book_assembly = assembly_batch
+    from tankarr.publication import register_publication
+
+    publication = register_publication(app, service, assembly_batch)
     app.state.series_audit = register_audit_routes(app, database, service)
     from tankarr.translation_routes import register_translation_routes
 
