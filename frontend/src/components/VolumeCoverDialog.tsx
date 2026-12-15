@@ -79,7 +79,7 @@ export default function VolumeCoverDialog({
       }
     >
       <p className="muted">
-        {t("A cover chosen here, or a poster saved beside the book with the same name, is used instead of the catalogue and the archive's first page. Metadata refresh keeps that choice. Uploaded images are fitted to a 1000×1500 JPEG without stretching or cropping.")}
+        {t("Saving a cover embeds it as the first page of the volume CBZ and keeps a 1000×1500 JPEG beside the book. Metadata refresh keeps your choice.")}
       </p>
       <div className="artwork-upload-row">
         {pendingPreview ? (
@@ -103,7 +103,7 @@ export default function VolumeCoverDialog({
         </label>
         <span className="muted small">
           {pendingUpload
-            ? t("{name} · will become 1000×1500", { name: pendingUpload.name })
+            ? pendingUpload.name
             : t("JPEG, PNG, WebP, GIF or AVIF · maximum 20 MiB. The original aspect ratio is preserved; margins are added when needed.")}
         </span>
       </div>

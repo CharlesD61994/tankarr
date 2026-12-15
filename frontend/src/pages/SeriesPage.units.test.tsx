@@ -83,7 +83,7 @@ it("ignores a late units response after navigating to another series", async () 
   expect(screen.queryByText(/Old series boundaries/)).toBeNull();
 });
 
-it("reports the actual book search outcome instead of a generic success", async () => {
+function mockVolumeSeries() {
   const units: SeriesUnits = {
     manga_id: "example", mode: "flat", series_unit: "volumes", edition_book_count: 1, expected_book_count: 1,
     warning: null, hints: [], unassigned_chapters: [], books: [{ key: "volume:1", volume: "1", expected: true, owned: false, monitored: true, ignored: false, volume_monitor_state: "automatic", status: "missing", pages: null, files: [], open_release_id: null, suspect: false, retirement_note: null, exact: false, chapter_range: null, chapters: [], chapter_count: 0, downloaded_chapter_count: 0, missing_chapter_count: 0, duplicate_file_count: 0, duplicate_release_ids: [], covered_by_chapters: false, can_assemble: false, collapsed: false }],
@@ -92,6 +92,32 @@ it("reports the actual book search outcome instead of a generic success", async 
   vi.spyOn(api, "manga").mockResolvedValue({ id: "example", title: "Example", authors: [], description: "", preferred_language: "en", provider: "local", chapter_count: 0, downloaded_count: 0, chapters: [], monitored: true, monitor_mode: "all", available_languages: ["en"] } as unknown as Manga);
   vi.spyOn(api, "jobs").mockResolvedValue([]);
   vi.spyOn(api, "readerLink").mockRejectedValue(new Error("Unavailable"));
+}
+
+it.each([
+  [1, 1, "success", "Cover saved and embedded into CBZ"],
+  [1, 0, "error", "Cover saved, but CBZ embedding failed"],
+  [0, 0, "error", "Cover saved, but CBZ embedding failed"],
+  [2, 1, "error", "Cover saved, but CBZ embedding failed"],
+] as const)("reports the CBZ result after Save cover (%i checked, %i embedded)", async (checked, embedded, kind, message) => {
+  mockVolumeSeries();
+  const upload = vi.spyOn(api, "uploadVolumeArtwork").mockResolvedValue({
+    volume_key: "1", selection_mode: "manual", artwork_source: "upload",
+    artwork_url: null, artwork_sha256: null, metadata: null, komga: null,
+    library: { checked, embedded },
+  });
+  const context = { health: null, notify: vi.fn(), refreshJobs: vi.fn(), refreshHealth: vi.fn() };
+  render(<AppContext.Provider value={context}><SeriesPage id="example" /></AppContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Choose cover for book 1" }));
+  const file = new File(["png"], "cover.png", { type: "image/png" });
+  fireEvent.change(screen.getByLabelText("Upload cover for volume 1"), { target: { files: [file] } });
+  fireEvent.click(screen.getByRole("button", { name: "Save cover" }));
+  await waitFor(() => expect(context.notify).toHaveBeenCalledWith(kind, message));
+  expect(upload).toHaveBeenCalledWith("example", "1", file);
+});
+
+it("reports the actual book search outcome instead of a generic success", async () => {
+  mockVolumeSeries();
   vi.spyOn(api, "automaticSearchChapter").mockResolvedValue({ manga_id: "example", chapter: null, volume: "1", state: "no_match", queued: 0, grabbed: 0, message: "No matching releases found.", errors: [] });
   const context = { health: null, notify: vi.fn(), refreshJobs: vi.fn().mockResolvedValue(undefined), refreshHealth: vi.fn().mockResolvedValue(undefined) };
   render(<AppContext.Provider value={context}><SeriesPage id="example" /></AppContext.Provider>);

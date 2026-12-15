@@ -1037,13 +1037,15 @@ export default function SeriesPage({ id }: { id: string }) {
             setVolumeCoverSaving(true);
             void api.uploadVolumeArtwork(manga.id, book.volume, file)
               .then((result) => {
-                const komgaErrors = result.komga?.errors?.length ?? 0;
+                const { checked, embedded } = result.library;
+                const complete = Boolean(checked) && embedded === checked;
                 notify(
-                  komgaErrors ? "info" : "success",
-                  komgaErrors
-                    ? t("Custom volume cover uploaded and normalized to 1000×1500; Komga will retry synchronization.")
-                    : t("Custom volume cover uploaded and normalized to 1000×1500 and mirrored to the library and Komga."),
+                  complete ? "success" : "error",
+                  complete
+                    ? t("Cover saved and embedded into CBZ")
+                    : t("Cover saved, but CBZ embedding failed"),
                 );
+                if (result.komga?.errors?.length) notify("info", t("Komga will retry synchronization."));
                 setVolumeCover(null);
                 return load(true);
               })

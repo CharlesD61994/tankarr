@@ -258,7 +258,7 @@ export type VolumeArtworkUpdate = {
   artwork_url: string | null;
   artwork_sha256: string | null;
   metadata: VolumeMetadata | null;
-  library: { updated?: number; errors?: { error?: string }[]; book_covers_written?: number };
+  library: { checked?: number; embedded?: number; updated?: number; errors?: { error?: string }[]; book_covers_written?: number };
   komga: ArtworkSelectionUpdate["komga"];
 };
 
