@@ -244,7 +244,26 @@ class OperatorChapterMap:
 
     def read(self, manga_id: str) -> dict[str, Any]:
         with self.database.read_snapshot():
-            return self._response(self._inputs(manga_id))
+            inputs = self._inputs(manga_id)
+            return {
+                **self._response(inputs),
+                "identities": [
+                    {
+                        k: r.get(k)
+                        for k in (
+                            "id",
+                            "title",
+                            "chapter",
+                            "source_chapter",
+                            "source_name",
+                            "numbering_status",
+                            "downloaded",
+                        )
+                    }
+                    for r in inputs["releases"]
+                    if r.get("release_unit") != "volume"
+                ],
+            }
 
     def _preview(
         self,

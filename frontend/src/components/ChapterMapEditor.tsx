@@ -164,6 +164,10 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
       {warnings.map((warning) => <p key={warning} className="banner banner-warn">{warning}</p>)}
       {!preview ? <>
         <p><StatusPill kind={fromSuggestions ? "warn" : saved.boundaries.length ? "info" : "muted"}>{fromSuggestions ? t("Catalogue suggestions — not verified") : saved.boundaries.length ? t("Operator boundaries") : t("No book boundaries yet")}</StatusPill></p>
+        {saved.identities?.length ? <details className="map-identities"><summary>Source chapter IDs and aliases ({saved.identities.length})</summary>
+          <p>For an ambiguous number use a distinct chapter ID and the exact release_id listed here.</p>
+          <ul>{saved.identities.map(r => <li key={r.id}>{r.title} · {r.source_name} · {r.source_chapter ?? "?"} → {r.chapter ?? "unmapped"} · {r.downloaded ? "on disk" : "missing"} · <code>{r.id}</code></li>)}</ul>
+        </details> : null}
         {json !== null ? <label>Exact book definitions · JSON
           <textarea aria-label="Extended chapter map JSON" className="input book-json" spellCheck={false} value={json} onChange={e => { edit(rows); setJson(e.target.value); }} />
           <small>Use confirmed and published only for verified books. Mark latest_after only on the final published book with a known end.</small>

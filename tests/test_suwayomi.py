@@ -1084,3 +1084,15 @@ async def test_chapter_list_fetch_waits_longer_but_is_sent_only_once(monkeypatch
         },
     )
     assert calls[1] == (False, {"start": True})
+
+
+def test_lettered_preliminary_chapter_retains_source_not_fake_number():
+    provider = _bare_provider()
+    release = provider._parse_chapter(
+        {"id": 9, "name": "Prologue A", "chapterNumber": "A"},
+        language="en",
+        source={"id": "5"},
+    )
+    assert release["release_unit"] == "chapter" and release["source_chapter"] == "A"
+    assert release["chapter"] is None and release["canonical_chapter"] is None
+    assert provider._number("0.10") == provider._number("0.1")

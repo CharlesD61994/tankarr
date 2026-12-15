@@ -5205,3 +5205,6 @@ select.input option {
   .modal .responsive-list-table input.input { min-width: 0; width: 100%; font-size: 16px; }
   .modal .book-json.input { white-space: pre-wrap; overflow-wrap: anywhere; }
 }
+.map-identities { overflow-wrap: anywhere; }
+.map-identities ul { padding-inline-start: 1.1em; max-height: 34dvh; overflow-y: auto; }
+.map-identities code { user-select: all; }

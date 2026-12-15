@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -1018,7 +1018,13 @@ class SuwayomiProvider(Provider):
             "id": self._public_id(item["id"]),
             "volume": volume,
             "chapter": chapter,
-            "source_chapter": chapter,
+            "source_chapter": (
+                str(item["chapterNumber"])
+                if release_unit == "chapter"
+                and source_chapter is None
+                and re.fullmatch(r"[A-Za-z]{1,8}", str(item.get("chapterNumber") or ""))
+                else chapter
+            ),
             "canonical_chapter": chapter,
             "release_unit": release_unit,
             "title": name,
@@ -1080,7 +1086,12 @@ class SuwayomiProvider(Provider):
     def _number(raw: Any) -> str | None:
         if raw is None:
             return None
-        number = Decimal(str(raw))
+        try:
+            number = Decimal(str(raw))
+        except InvalidOperation:
+            return None
+        if not number.is_finite() or abs(number.adjusted()) > 32 or len(str(raw)) > 64:
+            return None
         if number == number.to_integral_value():
             # "20" must stay "20": stripping zeros only applies to a fraction.
             return str(int(number))

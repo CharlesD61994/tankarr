@@ -469,6 +469,7 @@ export type ChapterIndex = {
 export type ChapterMapBoundary = { volume: string; first_chapter: string };
 
 export type ChapterMapState = {
+  identities?: {id: string; chapter?: string; source_chapter?: string; title?: string; source_name?: string; downloaded?: boolean}[];
   boundaries: ChapterMapBoundary[];
   suggestions: ChapterMapBoundary[];
   last_known_chapter: string | null;
