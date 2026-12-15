@@ -388,6 +388,7 @@ class Covers:
         metadata = first.get("metadata", {})
         if (
             chapter["provider"] != "assembled" or chapter["language"] != "en"
+            or not chapter.get("local_import_sha256")
             or not canonical or not metadata.get("Publisher") or metadata.get("GTIN")
             or publisher(metadata["Publisher"]) != publisher(canonical)
             or metadata.get("Number") != vol
@@ -422,7 +423,14 @@ class Covers:
         if path.is_symlink() or sha256(path) != chapter["library_sha256"]:
             raise ValueError("Archive differs from ledger")
         with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            if len({n.casefold() for n in names}) != len(names):
+                raise ValueError("Duplicate archive entries")
+            if archive.getinfo(XML).file_size > 2 * 1024**2:
+                raise ValueError("Invalid ComicInfo")
             root = parse(archive.read(XML))
+        if not chapter.get("local_import_sha256"):
+            raise ValueError("Edition repair unavailable. Search the volume again.")
         for field, value in (("Publisher", proof["publisher"]), ("GTIN", proof["isbn"])):
             nodes = root.findall(field)
             if len(nodes) > 1:
@@ -438,7 +446,9 @@ class Covers:
         record = self.meta._volume_metadata_record(mid, vol) or {}
         data = dict(record.get("data") or {})
         data.update(publisher=proof["publisher"], isbn=proof["isbn"],
-                    content_edition_confirmation=proof,
+                    content_edition_confirmation={
+                        **proof, "content_sha256": chapter["local_import_sha256"],
+                    },
                     cover_profile=self.profile(mid).model_dump(),
                     cover_edition=proof["sources"])
         def commit(new_digest):

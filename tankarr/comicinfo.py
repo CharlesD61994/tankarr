@@ -32,6 +32,15 @@ def build_comic_info(manga: dict, chapter: dict, page_count: int) -> bytes:
     is_chapter = chapter_number not in (None, "")
     is_comic = str(series_metadata.get("content_kind") or "").casefold() == "comic"
     book_metadata = volume_metadata if not is_chapter or is_comic else {}
+    confirmation = book_metadata.get("content_edition_confirmation")
+    # A manual attestation belongs to the confirmed content, not a later assembly.
+    if confirmation and (
+        not confirmation.get("content_sha256")
+        or confirmation["content_sha256"] != chapter.get("local_import_sha256")
+    ):
+        book_metadata = dict(book_metadata)
+        for field in ("publisher", "isbn", "content_edition_confirmation"):
+            book_metadata.pop(field, None)
     if is_chapter:
         book_title = (
             f"Issue {chapter_number}" if is_comic else f"Chapter {chapter_number}"

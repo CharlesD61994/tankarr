@@ -871,5 +871,30 @@ async def test_confirmed_edition_repair_preserves_pages_and_updates_ledger(compl
     assert "Source provenance" in root.findtext("Notes")
     assert "Original Press" in root.findtext("Notes")
     assert db.get_chapter(result["chapter"]["id"])["library_sha256"] == sha256(path)
-    assert covers.record(mid, "12")["content_edition_confirmation"] == proof
+    confirmation = covers.record(mid, "12")["content_edition_confirmation"]
+    assert confirmation == {
+        **proof, "content_sha256": db.get_chapter(result["chapter"]["id"])["local_import_sha256"],
+    }
     assert not covers.state(mid, "12")["embedded"].get("verified")
+
+
+def test_normalized_comparison_tolerates_brightness_change_but_not_unrelated_art():
+    from PIL import ImageDraw, ImageEnhance
+    from tankarr.existing_cover import normalized_comparison
+
+    im = Image.new("RGB", (400, 600), "white")
+    draw = ImageDraw.Draw(im)
+    for i in range(8):
+        draw.rectangle((20+i*35, 40+i*45, 50+i*35, 180+i*45), fill=(25*i, 0, 255-25*i))
+    other = im.transpose(Image.Transpose.ROTATE_180)
+    def encode(image):
+        out = io.BytesIO()
+        image.save(out, "PNG")
+        return out.getvalue()
+    a = encode(im)
+    b = encode(ImageEnhance.Brightness(im).enhance(0.65))
+    match = normalized_comparison(a, b)
+    mismatch = normalized_comparison(a, encode(other))
+    assert match["normalized_hash_distance"] <= 28
+    assert match["normalized_gray_rms"] <= 30
+    assert mismatch["normalized_hash_distance"] > 28 or mismatch["normalized_gray_rms"] > 30

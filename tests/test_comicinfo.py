@@ -104,3 +104,20 @@ def test_english_assembly_does_not_claim_work_level_publisher_as_edition():
     assert root.findtext("Publisher") == "VIZ Media"
     assert root.findtext("GTIN") == "9781569319000"
     assert "Shueisha" in root.findtext("Notes")
+
+
+def test_manual_edition_confirmation_does_not_transfer_to_new_assembly():
+    manga = {"title": "Naruto", "metadata": {"publisher": "Shueisha"}}
+    chapter = {
+        "provider": "assembled", "language": "en", "volume": "1",
+        "metadata": {"publisher": "VIZ Media", "isbn": "9781569319000",
+                     "content_edition_confirmation": {"content_sha256": "original-content",
+                                                       "original_publisher": "Shueisha"}},
+    }
+    new = ET.fromstring(build_comic_info(manga, chapter, 183))
+    assert new.find("Publisher") is None and new.find("GTIN") is None
+    old = ET.fromstring(build_comic_info(manga, {
+        **chapter, "local_import_sha256": "original-content"
+    }, 183))
+    assert old.findtext("Publisher") == "VIZ Media"
+    assert old.findtext("GTIN") == "9781569319000"
