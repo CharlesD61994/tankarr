@@ -8,6 +8,7 @@ import shutil
 import sys
 import uuid
 import zipfile
+from copy import copy
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -84,7 +85,13 @@ def validate_cbz(path: Path) -> dict[str, Any]:
 
 
 def replace_comic_info(
-    path: Path, comic_info: bytes, *, allow_missing: bool = False
+    path: Path,
+    comic_info: bytes,
+    *,
+    allow_missing: bool = False,
+    journal=None,
+    commit=None,
+    journal_all: bool = False,
 ) -> dict[str, Any]:
     """Atomically replace ComicInfo.xml while preserving every page payload."""
 
@@ -106,6 +113,16 @@ def replace_comic_info(
             if not images:
                 raise ValueError("CBZ contains no supported image pages")
             snapshot = {"comic_info": None, "page_count": len(images)}
+    portable = False
+    if snapshot["comic_info"]:
+        from tankarr.portable import owned, refresh_xml
+
+        with zipfile.ZipFile(path) as archive:
+            if owned(archive):
+                portable = True
+                comic_info = refresh_xml(
+                    snapshot["comic_info"], comic_info, snapshot["page_count"]
+                )
     if snapshot["comic_info"] == comic_info:
         return {
             "page_count": snapshot["page_count"],
@@ -121,18 +138,26 @@ def replace_comic_info(
             zipfile.ZipFile(partial, "w", allowZip64=True) as target,
         ):
             target.comment = source.comment
-            target.writestr("ComicInfo.xml", comic_info)
+            if not portable:
+                target.writestr("ComicInfo.xml", comic_info)
             for item in source.infolist():
                 if item.filename == "ComicInfo.xml":
                     continue
                 with (
                     source.open(item) as reader,
-                    target.open(item, "w", force_zip64=True) as writer,
+                    target.open(copy(item), "w", force_zip64=True) as writer,
                 ):
                     shutil.copyfileobj(reader, writer, length=1024 * 1024)
+            if portable:
+                target.writestr("ComicInfo.xml", comic_info)
         after = validate_cbz(partial)
+        if portable or journal_all:
+            shutil.copymode(path, partial)
         with partial.open("rb") as handle:
             os.fsync(handle.fileno())
+        if (portable or journal_all) and journal:
+            journal.publish(path, partial, after["sha256"], commit)
+            return {**after, "changed": True, "committed": True}
         os.replace(partial, path)
         fsync_directory(path.parent)
         return {**after, "changed": True}

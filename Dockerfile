@@ -3,7 +3,22 @@
 FROM --platform=$BUILDPLATFORM node:26-bookworm-slim AS frontend
 WORKDIR /src/frontend
 COPY frontend/package*.json ./
-RUN npm ci --no-audit --no-fund
+RUN --mount=type=secret,id=build_ca \
+    if [ -f /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi \
+    && npm ci --include=dev --include=optional --no-audit --no-fund \
+    && if ! ./node_modules/.bin/tsc --version; then \
+        native="$(node -p '"@typescript/typescript-" + process.platform + "-" + process.arch')" \
+        && url="$(node -p 'require("./package-lock.json").packages["node_modules/" + process.argv[1]].resolved' "$native")" \
+        && tmp="$(mktemp -d)" \
+        && echo "Installing missing TypeScript native package from the lockfile: $native" \
+        && archive="$(npm pack --ignore-scripts --pack-destination "$tmp" "$url")" \
+        && node -e 'const fs = require("node:fs"); const crypto = require("node:crypto"); const expected = require("./package-lock.json").packages["node_modules/" + process.argv[2]].integrity; const actual = "sha512-" + crypto.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"); if (actual !== expected) throw new Error("Native TypeScript package integrity mismatch");' "$tmp/$archive" "$native" \
+        && rm -rf "node_modules/$native" \
+        && mkdir -p "node_modules/$native" \
+        && tar -xzf "$tmp/$archive" --strip-components=1 -C "node_modules/$native" \
+        && rm -rf "$tmp"; \
+    fi \
+    && ./node_modules/.bin/tsc --version
 COPY frontend/ ./
 RUN npm run build \
     && find dist/assets -type f \( -name '*.js' -o -name '*.css' \) \
@@ -57,7 +72,9 @@ COPY --from=java-runtime /opt/java/openjdk /opt/java/openjdk
 # their own layer so an update only downloads the small application layers.
 WORKDIR /app
 COPY pyproject.toml ./
-RUN python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']))" \
+RUN --mount=type=secret,id=build_ca \
+    if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi \
+    && python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']))" \
         > /tmp/requirements.txt \
     && pip install --no-cache-dir -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt
@@ -67,7 +84,9 @@ COPY tankarr/ ./tankarr/
 COPY contrib/mit_worker.py contrib/translate_archive.py contrib/vision_balloon.py ./contrib/
 ENV TANKARR_TRANSLATION_MIT_WORKER=/app/contrib/mit_worker.py \
     TANKARR_MIT_SETUP_PYTHON=/usr/bin/python3
-RUN pip install --no-cache-dir --no-deps . \
+RUN --mount=type=secret,id=build_ca \
+    if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi \
+    && pip install --no-cache-dir --no-deps . \
     && mkdir -p /config /library /import /downloads /usenet \
     && chown tankarr:tankarr /config /library /import /downloads /usenet
 COPY --from=frontend /src/frontend/dist ./frontend/dist/

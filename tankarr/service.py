@@ -55,6 +55,8 @@ from tankarr.chapter_mapping import (
 )
 from tankarr.comicinfo import build_comic_info
 from tankarr.config import Settings
+from tankarr.cover_journal import CoverJournal
+from tankarr.cover_journal import recover as recover_covers
 from tankarr.database import (
     ADOPTED_PROVIDER,
     Database,
@@ -1644,16 +1646,23 @@ class TankarrService:
     @staticmethod
     def _local_cbz_content_sha256(path: Path) -> str:
         digest = hashlib.sha256(LOCAL_CONTENT_FINGERPRINT_VERSION)
+        from tankarr.portable import original_page, owned
+
         with zipfile.ZipFile(path) as archive:
+            cover = owned(archive)
             entries = sorted(
                 (
                     entry
                     for entry in archive.infolist()
-                    if not entry.is_dir()
+                    if entry is not cover
+                    and not entry.is_dir()
                     and Path(entry.filename).suffix.lower() in IMAGE_SUFFIXES
                 ),
                 key=lambda entry: entry.filename.casefold(),
             )
+            original = original_page(archive, cover)
+            if original:
+                entries.insert(0, original)
             if not entries:
                 raise LocalImportConflict(f"Local CBZ has no image pages: {path}")
             for index, entry in enumerate(entries, start=1):
@@ -5353,7 +5362,9 @@ class TankarrService:
 
         async with self._mutation_lock:
             self.assert_mutations_allowed()
-            return await asyncio.to_thread(
+            from tankarr.assemble import BookAssembler
+
+            return await BookAssembler._finish_thread(
                 self._publish_metadata_to_library_locked, manga_id
             )
 
@@ -5452,11 +5463,19 @@ class TankarrService:
                 comic_info = build_comic_info(
                     manga, enriched_chapter, int(snapshot["page_count"])
                 )
-                result = replace_comic_info(path, comic_info)
+
+                def commit(digest, cid=chapter["id"], dest=path):
+                    self.database.mark_chapter_downloaded(str(cid), dest, digest)
+
+                result = replace_comic_info(
+                    path,
+                    comic_info,
+                    journal=CoverJournal(self.database, chapter),
+                    commit=commit,
+                )
                 if result["changed"]:
-                    self.database.mark_chapter_downloaded(
-                        str(chapter["id"]), path, str(result["sha256"])
-                    )
+                    if not result.get("committed"):
+                        commit(result["sha256"])
                     updated += 1
                     updated_paths.append(str(path))
                 volume_artwork = self._metadata_artwork_path(volume_record)
@@ -7996,6 +8015,7 @@ class TankarrService:
                 self.last_deletion_recovery = result
                 return result
 
+            await asyncio.to_thread(recover_covers, self)
             rolled_back = 0
             purged = 0
             files_deleted = 0
@@ -8358,6 +8378,12 @@ class TankarrService:
         return removed
 
     async def _request_komga_scan(self, requested: bool) -> dict[str, Any]:
+        if getattr(getattr(self, "publication", None), "active", False):
+            return {
+                "requested": False,
+                "triggered": False,
+                "reason": "Reader scan deferred until publication",
+            }
         if not requested:
             return {"requested": False, "triggered": False}
         if bool(getattr(self.komga, "standalone", False)):
@@ -8377,6 +8403,12 @@ class TankarrService:
             }
 
     async def _sync_imported_path_with_komga(self, path: Path) -> dict[str, Any]:
+        if getattr(getattr(self, "publication", None), "active", False):
+            return {
+                "requested": False,
+                "triggered": False,
+                "reason": "Reader scan deferred until publication",
+            }
         root = self._library_root()
         relative = self._confined_library_path(path, root).relative_to(root).as_posix()
         if bool(getattr(self.komga, "standalone", False)):
@@ -8494,6 +8526,12 @@ class TankarrService:
         return result
 
     async def _request_komga_reconciliation(self, requested: bool) -> dict[str, Any]:
+        if getattr(getattr(self, "publication", None), "active", False):
+            return {
+                "requested": False,
+                "triggered": False,
+                "reason": "Reader scan deferred until publication",
+            }
         """Drain committed deletion receipts only after a guarded Komga scan."""
 
         if not requested:

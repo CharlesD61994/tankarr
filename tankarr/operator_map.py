@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 
+from tankarr.book_map import export_rows, freeze, read_map, resolve
 from tankarr.chapter_map import (
     MapEntry,
     canonical_label,
@@ -150,6 +151,7 @@ class OperatorChapterMap:
             if (label := canonical_label(value)) is not None
         )
         return {
+            "extended": read_map(self.database, manga_id),
             "manga": manga,
             "releases": releases,
             "numbering_releases": numbering_releases,
@@ -233,7 +235,7 @@ class OperatorChapterMap:
         operator = [entry for entry in inputs["entries"] if entry.source == "operator"]
         catalogue = [entry for entry in inputs["entries"] if entry.source != "operator"]
         return {
-            "boundaries": boundaries_of(operator),
+            "boundaries": export_rows(inputs["extended"]) or boundaries_of(operator),
             "suggestions": boundaries_of(catalogue),
             "last_known_chapter": inputs["known"][-1] if inputs["known"] else None,
             "warnings": self._warnings(inputs, operator),
@@ -242,7 +244,26 @@ class OperatorChapterMap:
 
     def read(self, manga_id: str) -> dict[str, Any]:
         with self.database.read_snapshot():
-            return self._response(self._inputs(manga_id))
+            inputs = self._inputs(manga_id)
+            return {
+                **self._response(inputs),
+                "identities": [
+                    {
+                        k: r.get(k)
+                        for k in (
+                            "id",
+                            "title",
+                            "chapter",
+                            "source_chapter",
+                            "source_name",
+                            "numbering_status",
+                            "downloaded",
+                        )
+                    }
+                    for r in inputs["releases"]
+                    if r.get("release_unit") != "volume"
+                ],
+            }
 
     def _preview(
         self,
@@ -254,7 +275,24 @@ class OperatorChapterMap:
         saved = [entry for entry in inputs["entries"] if entry.source == "operator"]
         old_rows = {row["volume"]: row for row in boundaries_of(saved)}
         operator = []
-        if boundaries is not None:
+        extended = []
+        if boundaries and any(
+            set(row) - {"volume", "first_chapter"} for row in boundaries
+        ):
+            if mode != "replace":
+                raise ValueError(
+                    "Extended maps require replace mode and a complete preview"
+                )
+            extended, operator = freeze(boundaries, inputs["known"])
+        elif boundaries is not None:
+            if inputs["extended"]:
+                raise ValueError(
+                    "Remove the extended map explicitly before using a legacy map"
+                )
+            if any(
+                canonical_label(row.get("first_chapter")) is None for row in boundaries
+            ):
+                raise ValueError("Invalid first chapter")
             known_end = inputs["known"][-1] if inputs["known"] else None
             # Validate submitted ordering/precision before merging. Unchanged
             # saved rows remain admissible when current source coverage shrinks.
@@ -337,7 +375,7 @@ class OperatorChapterMap:
                 ):
                     operator[index] = old_by_volume[volume]
         remaining = [entry for entry in inputs["entries"] if entry.source != "operator"]
-        proposed = {**inputs, "entries": [*remaining, *operator]}
+        proposed = {**inputs, "extended": extended, "entries": [*remaining, *operator]}
         response = self._response(proposed)
         # The revision describes the inputs reviewed, not an unsaved map.
         response["revision"] = self._revision(inputs)
@@ -350,6 +388,20 @@ class OperatorChapterMap:
             }
             for entry in operator
         ]
+        if extended:
+            resolved = resolve(extended, inputs["releases"])
+            response["intervals"] = [
+                dict(
+                    volume=r["volume"],
+                    first_chapter=r.get("first_chapter", "?"),
+                    last_chapter=r.get("last_chapter", "?"),
+                    chapters=list(r["resolved"]),
+                )
+                for r in extended
+            ]
+            response["warnings"] += [
+                f"Vol. {v} · {b['reason']}" for v, b in resolved.items() if b["reason"]
+            ]
         map_entries = effective_entries(
             edition_entries(proposed["entries"], inputs["metadata"])
         )
@@ -373,6 +425,7 @@ class OperatorChapterMap:
                 "revision": response["revision"],
                 "action": "delete" if boundaries is None else mode,
                 "operator": [asdict(entry) for entry in operator],
+                "extended": extended,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -412,7 +465,34 @@ class OperatorChapterMap:
                 raise StaleChapterMap(
                     "Book boundaries or series data changed. Preview and confirm again."
                 )
+            from tankarr.series_form import PAUSED_STATUSES, RUNNING_STATUSES, _status
+
+            open_key = f"books.open.{manga_id}"
+            if (
+                boundaries
+                and last_chapter is None
+                and entries
+                and not any(set(r) - {"volume", "first_chapter"} for r in boundaries)
+                and _status(self.database.get_manga(manga_id))
+                in RUNNING_STATUSES | PAUSED_STATUSES
+            ):
+                self.database.save_setting(open_key, entries[-1].volumes[0])
+            else:
+                self.database.delete_setting(open_key)
+            key = f"books.map.{manga_id}"
+            if boundaries and any(
+                set(row) - {"volume", "first_chapter"} for row in boundaries
+            ):
+                self.database.save_setting(
+                    key,
+                    json.dumps(freeze(boundaries, self._inputs(manga_id)["known"])[0]),
+                )
+            elif boundaries is None:
+                self.database.delete_setting(key)
             self.database.replace_chapter_map(manga_id, "operator", entries)
+            from tankarr.publication import enqueue
+
+            enqueue(self.database, manga_id)
             current = self._inputs(manga_id)
             response.update(self._response(current))
             response["chapter_index"] = build_chapter_index(
@@ -481,7 +561,10 @@ def register_chapter_map_routes(
     ):
         return await change(
             manga_id,
-            [row.model_dump() for row in request.boundaries],
+            [
+                row.model_dump(exclude_none=True, exclude_unset=True)
+                for row in request.boundaries
+            ],
             dry_run,
             confirmation_snapshot,
             request.mode,

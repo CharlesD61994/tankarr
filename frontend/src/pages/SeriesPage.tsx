@@ -1,3 +1,5 @@
+import { AssemblyReview, PublicationControls } from "../components/PublicationControls";
+import { SeriesCovers, embedOriginal } from "../components/PortableCovers";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api";
@@ -205,11 +207,12 @@ export default function SeriesPage({ id }: { id: string }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [showEdit, setShowEdit] = useState(false);
   const [showChapterRecovery, setShowChapterRecovery] = useState(false);
+  const [assembly, setAssembly] = useState<string | null>(null);
   const [showChapterMap, setShowChapterMap] = useState(false);
   const [showAudit, setShowAudit] = useState(false);
   const [showMetadataSources, setShowMetadataSources] = useState(false);
   const [showArtworkChooser, setShowArtworkChooser] = useState(false);
-  const [volumeCover, setVolumeCover] = useState<SeriesBookGroup | null>(null);
+  const [volumeCover, setVolumeCover] = useState<Pick<SeriesBookGroup, "volume"> | null>(null);
   const [volumeCoverSaving, setVolumeCoverSaving] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -786,6 +789,10 @@ export default function SeriesPage({ id }: { id: string }) {
         </div>
       </div>
 
+      <PublicationControls key={`publication:${manga.id}`} id={manga.id} ended={publication.key === "ended"} refresh={() => void load(true)} />
+      {assembly !== null && <AssemblyReview key={`review:${manga.id}:${assembly}`} id={manga.id} volume={assembly} close={() => setAssembly(null)} refresh={() => void load(true)} />}
+      <SeriesCovers key={`covers:${manga.id}`} id={manga.id} dialogOpen={!!volumeCover} choose={(volume) => setVolumeCover({ volume })} refresh={() => void load(true)} />
+
       <div className="toolbar">
         <div className="toolbar-group">
           {manga.provider !== "local" ? (
@@ -834,6 +841,7 @@ export default function SeriesPage({ id }: { id: string }) {
           <button type="button" className="btn" disabled={busy} onClick={() => setShowEdit(true)}>
             <Icon name="edit" /> {t("Edit")}
           </button>
+          <button type="button" className="btn" disabled={busy} onClick={() => setAssembly("")}>Assemble all covered books</button>
           <button type="button" className="btn" disabled={busy} onClick={() => setShowAudit(true)}>{t("Audit files")}</button>
           <button type="button" className="btn" disabled={busy} onClick={() => setShowChapterMap(true)}>
             <Icon name="library" /> {t("Set book boundaries")}
@@ -929,6 +937,7 @@ export default function SeriesPage({ id }: { id: string }) {
         readerLabel={readerLink?.label ?? "reader"}
         bookmark={readerLink?.bookmark}
         readerUrl={(releaseId) => readerBooks.get(releaseId)?.url}
+        onAssemble={setAssembly}
         onSetBoundaries={() => setShowChapterMap(true)}
         onSetBookMonitoring={(book, state) => void run(
           () => api.setVolumeMonitoring(manga.id, book.volume, state),
@@ -992,7 +1001,7 @@ export default function SeriesPage({ id }: { id: string }) {
         onClose={() => setShowAudit(false)}
         onChanged={async () => { await Promise.allSettled([load(true), loadJobs(), refreshJobs()]); }}
       /> : null}
-      {showChapterRecovery ? <ChapterRecoveryDialog key={manga.id} mangaId={manga.id}
+      {showChapterRecovery ? <ChapterRecoveryDialog key={`recovery:${manga.id}`} mangaId={manga.id}
         onClose={() => setShowChapterRecovery(false)}
         onQueued={async () => { await Promise.all([load(true), loadJobs(), refreshJobs()]); }} /> : null}
       {showChapterMap ? (
@@ -1025,17 +1034,29 @@ export default function SeriesPage({ id }: { id: string }) {
       ) : null}
       {volumeCover ? (
         <VolumeCoverDialog
+          seriesId={manga.id}
+          refresh={() => void load(true)}
           volume={volumeCover.volume}
           coverUrl={volumeArtwork(manga, volumeCover.volume)?.artwork_url ?? null}
           manual={volumeCoverIsManual(manga, volumeCover.volume)}
           saving={volumeCoverSaving}
           onClose={() => setVolumeCover(null)}
           onReject={(message) => notify("error", message)}
-          onUpload={(file) => {
+          onUpload={(file, embed) => {
             const book = volumeCover;
             setVolumeCoverSaving(true);
             void api.uploadVolumeArtwork(manga.id, book.volume, file)
-              .then((result) => {
+              .then(async (result) => {
+                if (embed) {
+                  try {
+                    await embedOriginal(manga.id, book.volume);
+                    notify("success", "Original image embedded in the CBZ.");
+                  } catch (error) {
+                    notify("error", "Poster saved separately. CBZ embedding failed. " + String(error));
+                  }
+                  setVolumeCover(null);
+                  return load(true);
+                }
                 const komgaErrors = result.komga?.errors?.length ?? 0;
                 notify(
                   komgaErrors ? "info" : "success",

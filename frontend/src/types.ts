@@ -469,6 +469,7 @@ export type ChapterIndex = {
 export type ChapterMapBoundary = { volume: string; first_chapter: string };
 
 export type ChapterMapState = {
+  identities?: {id: string; chapter?: string; source_chapter?: string; title?: string; source_name?: string; downloaded?: boolean}[];
   boundaries: ChapterMapBoundary[];
   suggestions: ChapterMapBoundary[];
   last_known_chapter: string | null;
@@ -1720,8 +1721,9 @@ export type TorrentContents = {
 };
 
 export type SeriesUnitFile = { id: string; title: string; provider: string; source_name: string | null; language: string; pages: number | null; library_path: string | null };
-export type SeriesUnitChapter = ChapterSlot & { files: SeriesUnitFile[]; open_release_id: string | null; pages: number | null; missing: boolean; content_verdict?: "inside" | "outside" | "ambiguous" };
+export type SeriesUnitChapter = ChapterSlot & { latest?: boolean; files: SeriesUnitFile[]; open_release_id: string | null; pages: number | null; missing: boolean; content_verdict?: "inside" | "outside" | "ambiguous" };
 export type SeriesBookGroup = {
+  publication?: string;
   key: string; volume: string; expected: boolean; owned: boolean; monitored: boolean; ignored: boolean;
   volume_monitor_state: VolumeMonitorState; status: "owned" | "covered_by_chapters" | "missing" | "unmapped";
   pages: number | null; files: SeriesUnitFile[]; open_release_id: string | null; suspect: boolean;
@@ -1735,6 +1737,7 @@ export type SeriesBookGroup = {
 };
 export type SeriesMapConfidence = { level: "exact" | "partial" | "estimated" | "none"; estimated_books: number; unknown_books?: number; sources: string[]; hint_sources: string[] };
 export type SeriesUnits = {
+  hybrid?: boolean;
   completeness?: { indexed_chapters: number; indexed_chapters_on_disk: number; owned_books: number; expected_books: number | null; edition_files_complete: boolean; estimated_groups: number; manual_boundaries: boolean };
   manga_id: string; mode: "grouped" | "flat"; series_unit: "chapters" | "volumes";
   edition_book_count: number | null; expected_book_count: number | null; warning: string | null;

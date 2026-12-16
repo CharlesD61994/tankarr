@@ -32,6 +32,15 @@ def build_comic_info(manga: dict, chapter: dict, page_count: int) -> bytes:
     is_chapter = chapter_number not in (None, "")
     is_comic = str(series_metadata.get("content_kind") or "").casefold() == "comic"
     book_metadata = volume_metadata if not is_chapter or is_comic else {}
+    confirmation = book_metadata.get("content_edition_confirmation")
+    # A manual attestation belongs to the confirmed content, not a later assembly.
+    if confirmation and (
+        not confirmation.get("content_sha256")
+        or confirmation["content_sha256"] != chapter.get("local_import_sha256")
+    ):
+        book_metadata = dict(book_metadata)
+        for field in ("publisher", "isbn", "content_edition_confirmation"):
+            book_metadata.pop(field, None)
     if is_chapter:
         book_title = (
             f"Issue {chapter_number}" if is_comic else f"Chapter {chapter_number}"
@@ -77,10 +86,19 @@ def build_comic_info(manga: dict, chapter: dict, page_count: int) -> bytes:
                 field,
                 ", ".join(series_metadata.get("authors") or manga.get("authors", [])),
             )
-    add(
-        "Publisher",
-        book_metadata.get("publisher") or series_metadata.get("publisher"),
+    series_publisher = series_metadata.get("publisher")
+    book_publisher = book_metadata.get("publisher")
+    # An English chapter assembly is not proof of a particular commercial edition.
+    # Keep the work-level imprint in provenance rather than labelling it as the book.
+    assembled_english = (
+        chapter.get("provider") == "assembled"
+        and chapter.get("language") == "en"
+        and not is_chapter
     )
+    publisher = book_publisher or series_publisher
+    if assembled_english and not book_metadata.get("isbn") and publisher == series_publisher:
+        publisher = None
+    add("Publisher", publisher)
     add("Genre", ", ".join(series_metadata.get("genres") or []))
     add("Tags", ", ".join(series_metadata.get("tags") or []))
     release_date = str(book_metadata.get("release_date") or "")
@@ -88,6 +106,16 @@ def build_comic_info(manga: dict, chapter: dict, page_count: int) -> bytes:
         "Year",
         release_date[:4] if len(release_date) >= 4 else series_metadata.get("year"),
     )
+    if release_date:
+        from datetime import date
+
+        try:
+            issued = date.fromisoformat(release_date[:10])
+        except ValueError:
+            pass
+        else:
+            add("Month", issued.month)
+            add("Day", issued.day)
     add("LanguageISO", chapter["language"])
     links = book_metadata.get("links") or series_metadata.get("links") or []
     add(
@@ -103,7 +131,19 @@ def build_comic_info(manga: dict, chapter: dict, page_count: int) -> bytes:
         add("Manga", "Yes")
     add("PageCount", page_count)
     provenance = assembly_provenance(chapter.get("assembled_from"))
-    add("Notes", chapter.get("notes") or (provenance or {}).get("notes"))
+    notes = chapter.get("notes") or (provenance or {}).get("notes")
+    if assembled_english and series_publisher and series_publisher != publisher:
+        note = f"Series catalogue publisher: {series_publisher} (work-level metadata)"
+        notes = "\n".join(filter(None, (notes, note)))
+    confirmation = book_metadata.get("content_edition_confirmation")
+    if assembled_english and confirmation:
+        original = confirmation.get("original_publisher")
+        marker = (
+            f"Series catalogue publisher: {original} (work-level metadata); "
+            "English content edition manually confirmed by user."
+        )
+        notes = "\n".join(filter(None, (notes, marker)))
+    add("Notes", notes)
     add(
         "ScanInformation",
         "Downloaded via Tankarr from "

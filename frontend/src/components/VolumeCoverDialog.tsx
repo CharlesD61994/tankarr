@@ -1,3 +1,4 @@
+import { BookCovers } from "./PortableCovers";
 import { useEffect, useState } from "react";
 import { Cover, Icon, Modal } from "../components";
 import { t } from "../i18n";
@@ -14,6 +15,8 @@ const SUPPORTED_ARTWORK_UPLOAD_TYPES = new Set([
 
 export default function VolumeCoverDialog({
   volume,
+  seriesId,
+  refresh,
   coverUrl,
   manual,
   saving,
@@ -23,14 +26,17 @@ export default function VolumeCoverDialog({
   onReject,
 }: {
   volume: string;
+  seriesId?: string;
+  refresh?: () => void;
   coverUrl: string | null;
   manual: boolean;
   saving: boolean;
   onClose: () => void;
-  onUpload: (file: File) => void;
+  onUpload: (file: File, embed?: boolean) => void;
   onRemove: () => void;
   onReject: (message: string) => void;
 }) {
+  const [embed, setEmbed] = useState(false);
   const [pendingUpload, setPendingUpload] = useState<File | null>(null);
   const [pendingPreview, setPendingPreview] = useState<string | null>(null);
 
@@ -49,6 +55,7 @@ export default function VolumeCoverDialog({
       return;
     }
     if (pendingPreview) URL.revokeObjectURL(pendingPreview);
+    setEmbed(false);
     setPendingUpload(file);
     setPendingPreview(URL.createObjectURL(file));
   };
@@ -71,13 +78,20 @@ export default function VolumeCoverDialog({
             type="button"
             className="btn btn-primary"
             disabled={saving || pendingUpload === null}
-            onClick={() => pendingUpload && onUpload(pendingUpload)}
+            onClick={() => pendingUpload && (embed ? onUpload(pendingUpload, true) : onUpload(pendingUpload))}
           >
             <Icon name="check" /> {saving ? t("Publishing…") : t("Save cover")}
           </button>
         </>
       }
     >
+      {seriesId && !pendingUpload && <BookCovers key={volume} id={seriesId} volume={volume} refresh={refresh} />}
+      {seriesId && pendingUpload && ["image/png", "image/jpeg", "image/jpg", "image/webp"].includes(pendingUpload.type) && (
+        <label className="chip-row">
+          <input type="checkbox" checked={embed} disabled={saving} onChange={event => setEmbed(event.target.checked)} />
+          Also embed the original image in the CBZ
+        </label>
+      )}
       <p className="muted">
         {t("A cover chosen here, or a poster saved beside the book with the same name, is used instead of the catalogue and the archive's first page. Metadata refresh keeps that choice. Uploaded images are fitted to a 1000×1500 JPEG without stretching or cropping.")}
       </p>

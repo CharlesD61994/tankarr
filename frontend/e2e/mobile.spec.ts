@@ -71,3 +71,62 @@ test("mobile primary pages keep controls inside the viewport", async ({ page }) 
     await page.screenshot({ path: test.info().outputPath(`${route.replace(/[^a-z0-9-]/gi, "-") || "library"}-phone.png`) });
   }
 });
+
+test("portable covers: review a missing book and configure retries on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/manga/browser-000/covers", route => {
+    const { action } = route.request().postDataJSON();
+    const json = action === "state" ? {
+      status: "no embedded Tankarr cover", isbn: "",
+      discovery: { isbn: "9780306406157", sources: ["Google Books", "Open Library"] },
+    } : {
+      volumes: { "12": { verified: false, last: "missing", retry: true } },
+      history: [], running: false,
+      options: {
+        automatic: true, assembly: true, embed: true, batch: true, retry: true,
+        retry_hours: 24, retry_limit: 3, providers: ["Google Books", "Open Library"],
+        publisher: "", minimum: [800, 1200], recommended: [1200, 1800], preferred: [1600, 2400],
+      },
+      edition: { kind: "standard", english_title: "", publisher: "" },
+    };
+    return route.fulfill({ json });
+  });
+  await page.goto("/#/series/browser-000");
+  await expect(page.getByText("Official volume covers · English")).toHaveCount(1);
+  await page.getByText("Official volume covers · English").click();
+  await page.getByLabel("Hours between retries").fill("48");
+  await expect(page.getByRole("button", { name: "Retry failed volumes" })).toBeDisabled();
+  await page.getByText("Without a verified embedded cover (1)").click();
+  await page.getByRole("button", { name: /Vol. 12.*Retry scheduled/ }).click();
+  const dialog = page.getByRole("dialog", { name: /Choose cover.*12/ });
+  await expect(dialog.getByText(/Discovered ISBN/)).toBeVisible();
+  await page.setViewportSize({ width: 360, height: 480 });
+  await dialog.getByText("Embed cover in CBZ").scrollIntoViewIfNeeded();
+  await expect(dialog.getByText("Embed cover in CBZ")).toBeInViewport();
+  for (const panel of await page.locator(".portable-covers").all()) {
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
+});
+
+test("hybrid controls and exact map fit a small phone",async ({page})=>{
+  await page.setViewportSize({width:360,height:640});
+  await page.route("**/api/library/publication",route=>route.fulfill({json:{
+    active:false,configured:true,options:{},effective:{management:"automatic",publication:"legacy"},published:[]
+  }}));
+  await page.route("**/api/manga/browser-000/chapter-map", route => route.fulfill({json:{
+    boundaries:[{volume:"1",first_chapter:"1",last_chapter:"7",confirmed:true,latest_after:true}],
+    last_known_chapter:"9",suggestions:[],warnings:[],revision:"v1"
+  }}));
+  await page.goto("/#/series/browser-000");
+  await page.getByText("Book management and library publication").click();
+  await page.getByRole("combobox",{name:"Management",exact:true}).selectOption("hybrid");
+  await page.getByRole("combobox",{name:"Reader library",exact:true}).selectOption("hybrid");
+  await expect(page.getByRole("button",{name:"Save library settings"})).toBeEnabled();
+  await page.getByRole("button",{name:"Set book boundaries",exact:true}).first().click();
+  const dialog=page.getByRole("dialog",{name:"Set book boundaries"});
+  await expect(dialog.getByLabel("Extended chapter map JSON")).toBeVisible();
+  const preview=dialog.getByRole("button",{name:"Preview changes"});
+  await preview.scrollIntoViewIfNeeded();
+  await expect(preview).toBeInViewport();
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+});

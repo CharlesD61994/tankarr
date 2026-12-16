@@ -25,6 +25,7 @@ class BookAssemblyBatch:
         self.database = assembler.database
         self.service = assembler.service
         self.busy = busy or (lambda: False)
+        self._automatic = asyncio.Lock()
         self._key = secrets.token_bytes(32)
 
     def _sign(self, plan: dict[str, Any]) -> str:
@@ -101,7 +102,13 @@ class BookAssemblyBatch:
             ],
         }
 
-    async def run_automatic(self, *, limit: int = 4) -> dict[str, Any]:
+    async def run_automatic(self, *, limit: int = 4, only=None) -> dict[str, Any]:
+        async with self._automatic:
+            return await self._run(limit, only)
+
+    async def _run(self, limit, only):
+        from tankarr.book_map import modes
+
         result: dict[str, Any] = {"assembled": 0, "errors": []}
         if (
             not self.service.settings.assemble_books_automatically
@@ -124,6 +131,10 @@ class BookAssemblyBatch:
             ]
         attempted = 0
         for manga_id in series:
+            if only is not None and manga_id not in only:
+                continue
+            if modes(self.database, manga_id)["publication"] == "chapters":
+                continue
             groups = await asyncio.to_thread(load_series_units, self.database, manga_id)
             if groups.get("form") != "volumes":
                 continue

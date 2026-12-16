@@ -112,6 +112,8 @@ source.
 
 ## Documentation
 
+**Fork Portable Covers** · [Phase 3 et Coolify (français)](docs/phase-3.fr.md) · [Cartes de chapitres et séries en cours](docs/cartes-portables.fr.md) · [Couvertures CBZ](docs/portable-covers.fr.md)
+
 The full documentation lives at **<https://renzodef.github.io/tankarr/>**
 (sources in [`docs/`](docs/)):
 

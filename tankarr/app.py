@@ -2212,7 +2212,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     # collide with another source at startup and prevent both
                     # the worker and imports from ever starting.
                     await service.reconcile_persisted_explicit_chapters()
-                    reader_gates_startup = getattr(
+                    reader_gates_startup = not publication.active and getattr(
                         service.komga, "gates_readiness", True
                     )
                     organization = await service.organize_library(
@@ -2318,6 +2318,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             lifecycle_tasks.extend(
                 [
                     initialization_task,
+                    asyncio.create_task(
+                        service.covers.retry_loop(), name="tankarr-cover-retries"
+                    ),
+                    asyncio.create_task(
+                        publication.loop(lambda: worker.status()["running"]),
+                        name="tankarr-book-publication",
+                    ),
                     asyncio.create_task(library_maintenance_loop()),
                     asyncio.create_task(
                         translation_strip_loop(), name="tankarr-translation-strips"
@@ -2360,6 +2367,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await asyncio.wait({initialization_task}, timeout=0.25)
         yield
         lifecycle_tasks.extend(discovery_tasks)
+        lifecycle_tasks.extend(service.covers.jobs.values())
         for task in lifecycle_tasks:
             task.cancel()
         for task in lifecycle_tasks:
@@ -3211,6 +3219,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail=f"Artwork upload failed ({type(exc).__name__})",
             ) from exc
 
+    from tankarr.cover_routes import register_covers
+
+    register_covers(app, service, metadata, require_volume_number)
+
     @app.post("/api/manga/{manga_id}/volumes/{volume}/artwork-upload")
     async def upload_volume_artwork(manga_id: str, volume: str, request: Request):
         volume = require_volume_number(volume)
@@ -3519,13 +3531,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/manga/{manga_id}/units")
     async def series_units(manga_id: str):
         try:
-            return await run_api_blocking(
+            units = await run_api_blocking(
                 load_series_units,
                 database,
                 manga_id,
                 str(getattr(settings, "preferred_unit", "volumes") or "volumes"),
                 sync=True,
             )
+            if publication.active:
+                published = await run_api_blocking(publication.published, manga_id)
+                for book in units["books"]:
+                    if book["owned"]:
+                        book["publication"] = (
+                            "Published to library"
+                            if book["volume"] in published
+                            else "Waiting for publication"
+                        )
+            for book in units["books"]:
+                if (manga_id, book["volume"]) in getattr(service, "assembling", set()):
+                    book["publication"] = "Assembling"
+            return units
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Series not found") from exc
 
@@ -6409,6 +6434,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_assembly_batch_routes(app, assembly_batch)
     monitor.book_assembly = assembly_batch
     app.state.book_assembly = assembly_batch
+    from tankarr.publication import register_publication
+
+    publication = register_publication(app, service, assembly_batch)
     app.state.series_audit = register_audit_routes(app, database, service)
     from tankarr.translation_routes import register_translation_routes
 

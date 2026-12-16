@@ -87,3 +87,37 @@ def test_chapter_uses_series_credits_without_volume_only_roles():
 @pytest.mark.parametrize("role", ["Cover Artist", "Cover Art", "CoverArtist"])
 def test_cover_credit_does_not_turn_into_interior_art(role):
     assert creator_roles(role) == ("cover",)
+
+
+def test_english_assembly_does_not_claim_work_level_publisher_as_edition():
+    manga = {"title": "Naruto", "metadata": {"publisher": "Shueisha"}}
+    chapter = {"provider": "assembled", "language": "en", "volume": "1",
+               "notes": "Assembly source provenance"}
+    root = ET.fromstring(build_comic_info(manga, chapter, 183))
+    assert root.find("Publisher") is None
+    assert root.find("GTIN") is None
+    assert "Shueisha" in root.findtext("Notes")
+    assert "Assembly source provenance" in root.findtext("Notes")
+    root = ET.fromstring(build_comic_info(manga, {
+        **chapter, "metadata": {"publisher": "VIZ Media", "isbn": "9781569319000"}
+    }, 183))
+    assert root.findtext("Publisher") == "VIZ Media"
+    assert root.findtext("GTIN") == "9781569319000"
+    assert "Shueisha" in root.findtext("Notes")
+
+
+def test_manual_edition_confirmation_does_not_transfer_to_new_assembly():
+    manga = {"title": "Naruto", "metadata": {"publisher": "Shueisha"}}
+    chapter = {
+        "provider": "assembled", "language": "en", "volume": "1",
+        "metadata": {"publisher": "VIZ Media", "isbn": "9781569319000",
+                     "content_edition_confirmation": {"content_sha256": "original-content",
+                                                       "original_publisher": "Shueisha"}},
+    }
+    new = ET.fromstring(build_comic_info(manga, chapter, 183))
+    assert new.find("Publisher") is None and new.find("GTIN") is None
+    old = ET.fromstring(build_comic_info(manga, {
+        **chapter, "local_import_sha256": "original-content"
+    }, 183))
+    assert old.findtext("Publisher") == "VIZ Media"
+    assert old.findtext("GTIN") == "9781569319000"

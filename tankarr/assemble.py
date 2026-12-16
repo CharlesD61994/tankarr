@@ -166,10 +166,25 @@ class BookAssembler:
         releases = self.database.list_chapters(manga_id, manga["preferred_language"])
         entries = self.database.chapter_map(manga_id)
         exact = chapters_by_volume(entries)
-        required = sorted(exact.get(label, ()), key=Decimal)
+        from tankarr.book_map import read_map, resolve
+
+        if self.database.get_setting(f"books.open.{manga_id}") == label:
+            raise AssemblyConflict(
+                "Unconfirmed last chapter. Set the final book end in an exact map."
+            )
+        extended = read_map(self.database, manga_id)
+        if extended:
+            definition = resolve(extended, releases).get(label)
+            if not definition or definition["reason"]:
+                raise AssemblyConflict(
+                    definition["reason"] if definition else "Incomplete chapter map"
+                )
+            required = list(definition["groups"])
+        else:
+            required = sorted(exact.get(label, ()), key=Decimal)
         if not required:
             raise AssemblyConflict("An exact chapter-to-book map is required")
-        if any(
+        if not extended and any(
             set(required) & chapters
             for other_volume, chapters in exact.items()
             if other_volume != label
@@ -201,7 +216,7 @@ class BookAssembler:
         # deliver it. A book that maps the whole alone keeps the ordinary
         # path, where the parts stand in for it.
         required_parts: dict[str, list[str]] = defaultdict(list)
-        for other in required:
+        for other in [] if extended else required:
             base = self._part_base(other)
             if base is not None and base in required:
                 required_parts[base].append(other)
@@ -219,22 +234,28 @@ class BookAssembler:
             ]
         }
         for number in required:
-            alternatives = [
-                [
+            alternatives = (
+                [[definition["groups"][number]]]
+                if extended
+                else [
                     [
-                        release
-                        for release in releases
-                        if canonical_label(release.get("chapter")) == number
-                    ]
-                ],
-                *self._split_candidates(number, releases, canonical),
-            ]
+                        [
+                            release
+                            for release in releases
+                            if canonical_label(release.get("chapter")) == number
+                        ]
+                    ],
+                    *self._split_candidates(number, releases, canonical),
+                ]
+            )
             chosen = None
             errors = []
             for groups in alternatives:
                 files = []
                 for candidates in groups:
-                    item, failures = self._select_file(candidates, root)
+                    item, failures = self._select_file(
+                        candidates, root, confirmed=bool(extended)
+                    )
                     errors.extend(failures)
                     if item is None:
                         break
@@ -287,7 +308,19 @@ class BookAssembler:
         sources = sorted({_source_label(item["release"]) for item in selected})
         notes = f"Assembled from chapters {', '.join(required)}; sources: {', '.join(sources)}"
         provenance = {
-            "version": 1,
+            "version": 2 if extended else 1,
+            **(
+                {
+                    "definition_sha256": hashlib.sha256(
+                        json.dumps(
+                            next(r for r in extended if r["volume"] == label),
+                            sort_keys=True,
+                        ).encode()
+                    ).hexdigest()
+                }
+                if extended
+                else {}
+            ),
             "chapter_ids": chapter_ids,
             "chapters": required,
             "volume": label,
@@ -318,6 +351,7 @@ class BookAssembler:
             "manga": manga,
             "volume": label,
             "map": [asdict(entry) for entry in entries],
+            "extended": extended,
             "releases": [
                 release
                 for release in releases
@@ -378,7 +412,7 @@ class BookAssembler:
                 alternatives.append([sources[source][part] for part in parts])
         return alternatives
 
-    def _select_file(self, candidates, root):
+    def _select_file(self, candidates, root, *, confirmed=False):
         errors = []
         for release in sorted(
             candidates,
@@ -392,8 +426,14 @@ class BookAssembler:
         ):
             if (
                 not release.get("downloaded")
-                or is_volume_release(release)
-                or str(release.get("numbering_status") or "mapped") != "mapped"
+                or (
+                    is_volume_release(release)
+                    and (not confirmed or release.get("release_unit") != "chapter")
+                )
+                or (
+                    not confirmed
+                    and str(release.get("numbering_status") or "mapped") != "mapped"
+                )
             ):
                 continue
             try:
@@ -648,7 +688,12 @@ class BookAssembler:
         if _file_snapshot(installed, root)["sha256"] != book["library_sha256"]:
             raise AssemblyConflict("The imported book changed; chapter files were kept")
         exact = chapters_by_volume(self.database.chapter_map(plan["manga"]["id"]))
-        if sorted(exact.get(plan["volume"], ()), key=Decimal) != plan["required"]:
+        from tankarr.book_map import read_map
+
+        if plan["extended"] != read_map(self.database, plan["manga"]["id"]) or (
+            not plan["extended"]
+            and sorted(exact.get(plan["volume"], ()), key=Decimal) != plan["required"]
+        ):
             raise AssemblyConflict("Book boundaries changed; chapter files were kept")
         for item in plan["selected"]:
             release = self.database.get_chapter(item["release"]["id"])
@@ -680,6 +725,25 @@ class BookAssembler:
         return result, retirement
 
     async def assemble(
+        self, manga_id, volume, confirmation_snapshot, *, prepared_upload_id=None
+    ):
+        if not hasattr(self.service, "assembling"):
+            self.service.assembling = set()
+        key = (manga_id, canonical_label(volume))
+        if key in self.service.assembling:
+            raise AssemblyConflict("Already assembling this book")
+        self.service.assembling.add(key)
+        try:
+            return await self._assemble(
+                manga_id,
+                volume,
+                confirmation_snapshot,
+                prepared_upload_id=prepared_upload_id,
+            )
+        finally:
+            self.service.assembling.discard(key)
+
+    async def _assemble(
         self,
         manga_id: str,
         volume: str,
@@ -717,6 +781,19 @@ class BookAssembler:
                 result, retirement = await self._finish_thread(
                     self._publish_and_retire, plan, packaged, confirmation_snapshot
                 )
+        if getattr(self.service, "covers", None):
+            try:
+                result["cover_status"] = await self.service.covers.assembled(
+                    manga_id, plan["volume"]
+                )
+                if result["cover_status"] == "embedded":
+                    current = self.database.get_chapter(result["chapter"]["id"])
+                    result["chapter"].update(
+                        {field: current[field] for field in ("library_sha256", "pages")}
+                    )
+                    result["pages"] = result["page_count"] = current["pages"]
+            except Exception:  # noqa: BLE001 - optional artwork must not fail assembly
+                result["cover_status"] = "failed"
         result.pop("_already_imported", None)
         has_paths = retirement.pop("_has_paths", False)
         retirement["komga_scan"] = await self.service._request_komga_reconciliation(

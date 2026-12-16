@@ -1,0 +1,27 @@
+{
+  "boundaries": [
+    {
+      "volume": "1",
+      "edition": "standard",
+      "preliminary": [
+        {"id": "opening-A", "aliases": ["A", "Opening A"]},
+        {"id": "opening-B", "release_id": "example-release-B"}
+      ],
+      "chapters": ["1", "2", "2.5", "3"],
+      "special": ["bonus-A"],
+      "excluded": ["4"],
+      "confirmed": true,
+      "published": true
+    },
+    {
+      "volume": "2",
+      "edition": "standard",
+      "first_chapter": "5",
+      "last_chapter": "8",
+      "outside": ["8.5"],
+      "confirmed": true,
+      "published": true,
+      "latest_after": true
+    }
+  ]
+}

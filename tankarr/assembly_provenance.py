@@ -15,7 +15,11 @@ def assembly_provenance(value: object) -> dict[str, Any] | None:
             value = json.loads(value)
         except (ValueError, TypeError):
             return None
-    if not isinstance(value, dict) or value.get("version") != 1:
+    if not isinstance(value, dict) or value.get("version") not in (1, 2):
+        return None
+    if value["version"] == 2 and not re.fullmatch(
+        r"[0-9a-f]{64}", str(value.get("definition_sha256") or "")
+    ):
         return None
     identifiers = value.get("chapter_ids")
     chapters = value.get("chapters")
@@ -30,7 +34,15 @@ def assembly_provenance(value: object) -> dict[str, Any] | None:
         or len(set(identifiers)) != len(identifiers)
         or not isinstance(chapters, list)
         or not 1 <= len(chapters) <= 10_000
-        or any(canonical_label(item) is None for item in chapters)
+        or any(
+            canonical_label(item) is None
+            and not (
+                value["version"] == 2
+                and isinstance(item, str)
+                and re.fullmatch(r"[\w.-]{1,64}", item)
+            )
+            for item in chapters
+        )
         or volume is None
     ):
         return None
@@ -43,9 +55,14 @@ def assembly_provenance(value: object) -> dict[str, Any] | None:
     if not isinstance(notes, str) or not notes or len(notes) > 32_768:
         return None
     return {
-        "version": 1,
+        "version": value["version"],
+        **(
+            {"definition_sha256": value["definition_sha256"]}
+            if value["version"] == 2
+            else {}
+        ),
         "chapter_ids": list(identifiers),
-        "chapters": [canonical_label(item) for item in chapters],
+        "chapters": [canonical_label(item) or item for item in chapters],
         "volume": volume,
         "sources": list(sources),
         "notes": notes,

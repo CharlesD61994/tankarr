@@ -8,6 +8,7 @@ type UnitOrder = "ascending" | "descending";
 type PlanState = "book" | "assemble" | "partial" | "missing";
 
 export type GroupActions = {
+  onAssemble?: (volume: string) => void;
   busy: boolean;
   monitoringLocked?: boolean;
   readerLabel: string;
@@ -112,7 +113,7 @@ function BookRow({ book, chapters, filter, order, ...actions }: GroupActions & {
           <Icon name="bookmark" size={14} /> {t("{label} · page {page} · Continue", { label: bookmark.label, page: bookmark.page_index + 1 })}
         </a> : null}
         <span className="book-row-text muted small" title={description}>
-          {description}
+          {description}{book.publication && " · " + book.publication}
         </span>
       </div>
       <div className="book-row-actions">
@@ -126,6 +127,7 @@ function BookRow({ book, chapters, filter, order, ...actions }: GroupActions & {
                 <option value="automatic">{t("Automatic")}</option><option value="monitored">{t("Monitored")}</option><option value="ignored">{t("Ignored")}</option>
               </select>
             </label>
+            {!book.owned && actions.onAssemble && <button className="row-menu-item" type="button" disabled={actions.busy} onClick={() => actions.onAssemble?.(book.volume)}>Assemble book</button>}
             {actions.onChooseBookCover ? <button type="button" className="row-menu-item" disabled={actions.busy} aria-label={t("Choose cover for book {volume}", { volume: book.volume })} onClick={() => actions.onChooseBookCover?.(book)}><Icon name="image" size={14} /> {t("Choose cover…")}</button> : null}
             {book.owned && canExpand ? <button type="button" className="row-menu-item" aria-expanded={!collapsed} aria-label={collapsed ? t("Show separate chapter releases for book {volume}", { volume: book.volume }) : t("Hide separate chapter releases for book {volume}", { volume: book.volume })} onClick={() => setCollapsedOverride(!collapsed)}>{collapsed ? t("Show separate chapter releases") : t("Hide separate chapter releases")}</button> : null}
             {plan === "assemble" ? <button type="button" className="row-menu-item" disabled={actions.busy} aria-label={t("Automatically search book {volume}", { volume: book.volume })} onClick={() => actions.onAutomaticSearchBook(book)}><Icon name="search" size={14} /> {t("Search the book file")}</button> : null}
@@ -209,7 +211,7 @@ export default function SeriesUnitGroups({ data, onSetBoundaries, ongoing = fals
     const onDisk = all.filter((chapter) => chapter.downloaded).length;
     const ownedBooks = orderedRows(data.books.filter((book) => book.owned), order);
     const chapterFilesComplete = ownedBooks.length > 0 && all.length > 0 && onDisk === all.length;
-    const hideBooks = ongoing || chapterFilesComplete;
+    const hideBooks = (ongoing || chapterFilesComplete) && !ownedBooks.some(b => b.files.some(f => !!f.library_path));
     return <section aria-label={t("Series chapters")}>
       <div className="toolbar">
         <h2>{t("Chapters")}</h2>
@@ -238,7 +240,7 @@ export default function SeriesUnitGroups({ data, onSetBoundaries, ongoing = fals
 
   return <section aria-label={t("Series books and chapters")}>
     <div className="toolbar">
-      <h2>{t("Books")}</h2>
+      <h2>{data.hybrid ? "Published volumes" : t("Books")}</h2>
       <div className="toolbar-group">
         <label>{t("Show")} <select className="input" aria-label={t("Filter series units")} value={filter} onChange={(event) => setFilter(event.target.value as UnitFilter)}>
           <option value="all">{t("All")}</option><option value="problems">{t("Problems only")}</option><option value="missing">{t("Missing")}</option><option value="downloaded">{t("Downloaded")}</option><option value="monitored">{t("Monitored")}</option>
@@ -257,15 +259,19 @@ export default function SeriesUnitGroups({ data, onSetBoundaries, ongoing = fals
       {data.form_reason ? <> · {data.form_reason}</> : null}
       </>}
     </p>
+    {data.hybrid && <p className="muted small">{data.books.filter(b => b.can_assemble).length} ready to assemble · {data.books.filter(b => !b.owned).reduce((n,b) => n+b.downloaded_chapter_count,0)} chapters waiting · {data.books.filter(b => b.publication === "Published to library").length} published volumes</p>}
     <CompletenessSummary data={data} />
     {data.content_notes?.length ? <p className="muted small units-map">{data.content_notes.join(" ")}</p> : null}
     <p className="muted small units-map">{describeConfidence(data)} <button type="button" className="link-button" onClick={onSetBoundaries}>{completeBooks ? t("Edit book boundaries") : data.mode === "flat" ? t("Set boundaries") : t("Correct the map")}</button>{hasProblem && filter === "all" ? <> · <button type="button" className="link-button" onClick={() => setFilter("problems")}>{t("Problems only")}</button></> : null}</p>
     {data.warning ? <p className="muted">{data.warning}</p> : null}
     {books.map(({ book, chapters }) => <BookRow key={book.key} book={book} chapters={chapters} filter={filter} order={order} {...actions} />)}
     {!books.length ? <p className="muted">{filter === "all" ? t("No book releases are available.") : filter === "problems" ? t("No problems: every book is on disk or completes from its chapters.") : t("No books match this filter.")}</p> : null}
-    {data.unassigned_chapters.length > 0 ? <section className="volume-section" aria-label={t("Chapters without a book assignment")}>
-      <header className="volume-header"><h2>{t("Chapters without a book assignment")}</h2><span className="muted small">{t("{onDisk}/{total} on disk · The available chapter map does not establish which book contains these chapters.", { onDisk: data.unassigned_chapters.filter((chapter) => chapter.downloaded).length, total: data.unassigned_chapters.length })}</span></header>
-      {unassigned.length ? <ChapterTable key={filter} chapters={unassigned} book={null} order={order} renderRows={actions.renderChapterRows} /> : <p className="muted small">{t("No chapters match this filter.")}</p>}
+    {data.hybrid && unassigned.some(c => c.latest) && <section className="volume-section"><h2>Latest chapters</h2>
+      <ChapterTable chapters={unassigned.filter(c => c.latest)} book={null} order={order} renderRows={actions.renderChapterRows} />
+    </section>}
+    {data.unassigned_chapters.some(c => !data.hybrid || !c.latest) ? <section className="volume-section" aria-label={t("Chapters without a book assignment")}>
+      <header className="volume-header"><h2>{data.hybrid ? "Unassigned chapters" : t("Chapters without a book assignment")}</h2><span className="muted small">{t("{onDisk}/{total} on disk · The available chapter map does not establish which book contains these chapters.", { onDisk: data.unassigned_chapters.filter((chapter) => chapter.downloaded).length, total: data.unassigned_chapters.length })}</span></header>
+      {unassigned.length ? <ChapterTable key={filter} chapters={unassigned.filter(c => !data.hybrid || !c.latest)} book={null} order={order} renderRows={actions.renderChapterRows} /> : <p className="muted small">{t("No chapters match this filter.")}</p>}
     </section> : null}
   </section>;
 }

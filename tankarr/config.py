@@ -165,6 +165,8 @@ class Settings(BaseSettings):
     # and stop monitoring chapter releases that have no file. An explicit
     # unit on the series is left alone. Downloaded chapter files stay.
     auto_unit_strategy: bool = True
+    google_books_api_key: str | None = Field(default=None, repr=False, exclude=True)
+    publication_dir: str = ""
     assemble_books_automatically: bool = False
     # A policy, not a preference: no acquisition path (add-time search,
     # source refresh, Wanted, slot search, failover, retry, recovery) may

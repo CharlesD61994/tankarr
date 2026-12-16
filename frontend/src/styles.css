@@ -5146,3 +5146,72 @@ select.input option {
     grid-template-columns: 1fr;
   }
 }
+
+.portable-covers {
+  min-width: 0;
+  padding: 12px;
+  margin-block: 10px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.portable-covers summary { cursor: pointer; }
+.portable-covers label { display: flex; gap: 8px; align-items: center; margin-block: 8px; }
+.portable-covers input[type="number"] { width: 7em; }
+.portable-covers input[type="checkbox"] { width: auto; }
+.portable-covers .artwork-upload-row { margin-top: 12px; }
+.portable-covers fieldset { min-width: 0; padding: 0; border: 0; margin: 14px 0; }
+.portable-covers :is(label, input, select, button, .artwork-upload-row > div) { min-width: 0; max-width: 100%; }
+.portable-covers details { margin-block: 10px; }
+.portable-covers .btn { white-space: normal; }
+@media (max-width: 620px) {
+  .portable-covers label { flex-wrap: wrap; }
+  .portable-covers :is(input, select) { font-size: 16px; }
+  .portable-covers :is(button, select, summary) { min-height: 44px; }
+  .portable-covers .artwork-upload-row { display: grid; grid-template-columns: 90px minmax(0, 1fr); }
+  .portable-covers .artwork-upload-row > .btn { grid-column: 1 / -1; }
+}
+
+.portable-covers .cover-resolution {
+  display: grid;
+  grid-template-columns: 1.5fr repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+}
+.portable-covers .cover-resolution input[type=number] { width: 100%; }
+.portable-covers label:has(input[type=checkbox]) { flex-wrap: nowrap; }
+.portable-covers label input[type=checkbox] { flex: none; margin: 0; }
+.portable-covers { overflow-wrap: anywhere; }
+.book-json.input { display: block; width: 100%; height: min(46dvh, 28rem); font-size: 16px; font-family: monospace; resize: vertical; }
+
+.portable-covers :is(input:not([type="checkbox"]), select) {
+  background: #1e1e1e;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 7px;
+}
+.portable-covers img { max-width: 100%; height: auto; }
+@media (max-width: 620px) {
+  .modal:has(.book-json, .portable-covers, .responsive-list-table) :is(.modal-footer, .toolbar-group) {
+    flex-wrap: wrap;
+  }
+  .modal:has(.book-json, .portable-covers, .responsive-list-table) :is(.btn, input, textarea) {
+    min-height: 44px;
+    max-width: 100%;
+    white-space: normal;
+  }
+  .modal .responsive-list-table input.input { min-width: 0; width: 100%; font-size: 16px; }
+  .modal .book-json.input { white-space: pre-wrap; overflow-wrap: anywhere; }
+}
+.map-identities { overflow-wrap: anywhere; }
+.map-identities ul { padding-inline-start: 1.1em; max-height: 34dvh; overflow-y: auto; }
+.map-identities code { user-select: all; }
+
+/* Catalogue notices without images must use the entire available width. */
+.portable-covers .cover-result { display: grid; grid-template-columns: 90px minmax(0, 1fr); align-items: start; width: 100%; }
+.portable-covers .cover-result-text-only { grid-template-columns: minmax(0, 1fr); }
+.portable-covers .cover-result > div { width: 100%; overflow-wrap: anywhere; }
+.portable-covers .cover-result > .btn { grid-column: 1 / -1; }
+.portable-covers .cover-result > div > .btn { display: block; margin-top: 8px; }

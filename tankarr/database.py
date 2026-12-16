@@ -1568,6 +1568,9 @@ class Database:
                     "WHERE future_monitoring_reason=?",
                     ("No download source linked yet", previous),
                 )
+            from tankarr.publication import install_events
+
+            install_events(connection)
             install_revision_triggers(connection)
             install_status_revision_triggers(connection)
             if previous_version < SCHEMA_VERSION:
@@ -2101,16 +2104,28 @@ class Database:
         return tuple(str(value or "") for value in row)
 
     def get_manga(
-        self, manga_id: str, *, include_logical_counts: bool = True
+        self,
+        manga_id: str,
+        *,
+        include_logical_counts: bool = True,
+        include_book_settings: bool = False,
     ) -> dict[str, Any]:
         """One series row. ``include_logical_counts`` collapses split
         chapters into canonical coverage; skip it on hot paths that only
         need identity fields (library paths, for example)."""
 
+        book_settings = (
+            """(SELECT value FROM setting WHERE key='books.preferences') AS book_defaults,
+        (SELECT value FROM setting WHERE key='books.preferences.' || m.id) AS book_preferences,
+        (SELECT value FROM setting WHERE key='books.open.' || m.id) AS open_book,
+        (SELECT value FROM setting WHERE key='books.map.' || m.id) AS book_map,"""
+            if include_book_settings
+            else ""
+        )
         with self.connect() as connection:
             row = connection.execute(
-                """
-                SELECT m.*,
+                f"""
+                SELECT m.*, {book_settings}
                        COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN
                            COALESCE(c.volume, '') || ':' || COALESCE(c.chapter, c.id)
                        END) AS chapter_count,
@@ -8819,10 +8834,11 @@ class Database:
                    sm.data_json AS metadata_json
             FROM series_chapter_map cm
             LEFT JOIN series_metadata sm ON sm.manga_id=cm.manga_id
-            WHERE cm.manga_id=?
+            WHERE cm.manga_id=? AND (? OR cm.source='operator' OR NOT EXISTS (
+               SELECT 1 FROM setting WHERE key='books.map.' || cm.manga_id))
             ORDER BY exact DESC, volumes, chapters
             """,
-            (manga_id,),
+            (manga_id, raw),
         ).fetchall()
         entries = [
             MapEntry(

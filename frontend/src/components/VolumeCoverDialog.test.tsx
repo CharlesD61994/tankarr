@@ -42,3 +42,14 @@ it("rejects a cover that is too large or not an image and hides removal when aut
   expect(props.onReject).toHaveBeenCalledWith("The cover image exceeds the 20 MiB safety limit.");
   expect(props.onUpload).not.toHaveBeenCalled();
 });
+
+it("makes original embedding an explicit upload option", () => {
+  const onUpload = vi.fn();
+  render(<VolumeCoverDialog volume="4" seriesId="example" coverUrl={null} manual={false}
+    saving={false} onClose={vi.fn()} onUpload={onUpload} onRemove={vi.fn()} onReject={vi.fn()} />);
+  const file = new File(["png"], "poster.png", { type: "image/png" });
+  fireEvent.change(screen.getByLabelText("Upload cover for volume 4"), { target: { files: [file] } });
+  fireEvent.click(screen.getByLabelText("Also embed the original image in the CBZ"));
+  fireEvent.click(screen.getByRole("button", { name: "Save cover" }));
+  expect(onUpload).toHaveBeenCalledWith(file, true);
+});
