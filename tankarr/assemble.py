@@ -23,7 +23,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 
 from tankarr.archive import IMAGE_SUFFIXES, MAX_COMIC_INFO_BYTES, package_cbz_validated
-from tankarr.chapter_map import canonical_label, chapters_by_volume, ordered_book_chapters
+from tankarr.chapter_map import canonical_label, canonical_chapter_label, chapters_by_volume, ordered_book_chapters, prologue_index
 from tankarr.chapter_mapping import effective_edition_book_count
 from tankarr.comicinfo import build_comic_info
 from tankarr.database import Database
@@ -225,7 +225,7 @@ class BookAssembler:
                     [
                         release
                         for release in releases
-                        if canonical_label(release.get("chapter")) == number
+                        if canonical_chapter_label(release.get("chapter")) == number
                     ]
                 ],
                 *self._split_candidates(number, releases, canonical),
@@ -322,7 +322,7 @@ class BookAssembler:
             "releases": [
                 release
                 for release in releases
-                if canonical_label(release.get("chapter")) in required
+                if canonical_chapter_label(release.get("chapter")) in required
                 or canonical_label(release.get("volume")) == label
                 or self._part_base(release.get("chapter")) in required
             ],
@@ -348,6 +348,8 @@ class BookAssembler:
 
     @classmethod
     def _split_candidates(cls, number, releases, canonical):
+        if prologue_index(number) is not None:
+            return []
         base = Decimal(number)
         if base <= 0 or base != base.to_integral_value():
             return []
