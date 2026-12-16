@@ -235,6 +235,10 @@ class OperatorChapterMap:
         catalogue = [entry for entry in inputs["entries"] if entry.source != "operator"]
         return {
             "boundaries": boundaries_of(operator),
+            "saved_last_chapter": max(
+                (label for entry in operator for label in entry.chapters),
+                key=Decimal, default=None,
+            ),
             "suggestions": boundaries_of(catalogue),
             "last_known_chapter": inputs["known"][-1] if inputs["known"] else None,
             "warnings": self._warnings(inputs, operator),
