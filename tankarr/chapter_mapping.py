@@ -24,7 +24,7 @@ from tankarr.series_unit import (
     is_volume_release,
     select_releases,
 )
-from tankarr.source_numbering import is_unpublished, numbered_prologue
+from tankarr.source_numbering import is_unpublished, numbered_prologue, title_number
 from tankarr.source_ranking import (
     beyond_chapter_limit,
     completed_chapter_limit,
@@ -470,6 +470,36 @@ def count_aligned_tail_labels(
     return frozenset(tail)
 
 
+def source_prologue_labels(releases: Iterable[dict[str, Any]]) -> frozenset[str]:
+    """Recognize a separately numbered opening run from one source.
+
+    A source must explicitly name at least Prologue 1 and 2, and Chapter 1
+    must be independently present in the same feed. Do not borrow the raw
+    numeric episode index or classify decimal chapters as prologues.
+    """
+    ordinals: dict[str, set[int]] = defaultdict(set)
+    starts = set()
+    for release in releases:
+        if is_volume_release(release):
+            continue
+        source = str(release.get("source_key") or release.get("source_name") or release.get("provider") or "")
+        if not source:
+            continue
+        ordinal = numbered_prologue(release.get("title"))
+        if ordinal is not None:
+            if 1 <= ordinal <= 1000:
+                ordinals[source].add(ordinal)
+            continue
+        if title_number(release.get("title")) == 1:
+            starts.add(source)
+    return frozenset(
+        f"prologue:{n}"
+        for source, numbers in ordinals.items()
+        if source in starts and len(numbers) >= 2 and numbers == set(range(1, max(numbers) + 1))
+        for n in numbers
+    )
+
+
 def canonical_decimal_labels(
     chapter_map: Iterable[Any] | None,
     releases: Iterable[dict[str, Any]] = (),
@@ -601,7 +631,7 @@ def canonical_decimal_labels(
     )
     signed = frozenset(label for entry in entries if entry.exact and entry.source == "operator" for label in entry.chapters if label.startswith("-"))
     preludes = frozenset(label for entry in entries if entry.exact and entry.source == "operator" for label in entry.chapters if prologue_index(label) is not None)
-    return authoritative | inferred | season_openers | signed | preludes
+    return authoritative | inferred | season_openers | signed | preludes | source_prologue_labels(releases)
 
 
 def _complete_parts_on_disk(
@@ -923,7 +953,7 @@ def build_chapter_index(
     )
     signed_slots = []
     for (scope, label), grouped in numeric_groups.items():
-        if (label.startswith("-") or prologue_index(label) is not None) and label in operator_labels:
+        if (label.startswith("-") and label in operator_labels) or (prologue_index(label) is not None and label in canonical_decimals):
             volume = scope or volume_from_map(label)
             signed_slots.append(_slot(key=f"chapter:{label}", chapter=label, volume=volume, releases=grouped, expected=True, special=False, evidence="map_canonical", monitor_mode=monitor_mode))
             continue
@@ -1153,7 +1183,7 @@ def build_chapter_index(
         and value < observed_max
     }
     counted_extras = (
-        len([label for label in canonical_decimals if prologue_index(label) is None and not label.startswith("-")])
+        len([label for label in canonical_decimals if not label.startswith("-")])
         + len(corroborated)
         + (1 if ("", 0) in main_slots else 0)
     )
