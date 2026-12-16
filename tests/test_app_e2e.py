@@ -1544,3 +1544,71 @@ def test_volume_cover_api_reports_real_cbz_result(tmp_path: Path):
         assert response.json()["library"]["embedded"] == 0
         assert response.json()["library"]["errors"]
         assert path.read_bytes() == b"broken archive"
+
+
+
+def test_automatic_book_search_recovers_only_missing_mapped_chapters(tmp_path: Path):
+    from tankarr.chapter_map import MapEntry
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        library_dir=tmp_path / "library",
+        monitor_enabled=False,
+        metadata_enabled=False,
+        assemble_books_automatically=False,
+    )
+    provision_library_identity(settings)
+    app = create_app(settings)
+    database = app.state.database
+    database.upsert_manga(
+        {
+            "id": "book-search",
+            "provider": "local",
+            "title": "Book Search",
+            "description": "",
+            "authors": [],
+            "status": "ongoing",
+            "available_languages": ["en"],
+        },
+        "en", "all",
+    )
+    database.update_manga("book-search", {"series_unit_override": "volumes"})
+    database.upsert_chapters(
+        "book-search",
+        [
+            {
+                "id": f"book-search-{n}",
+                "provider": "local",
+                "volume": None,
+                "chapter": str(n),
+                "title": "",
+                "language": "en",
+                "groups": [],
+                "publish_at": None,
+                "source_url": f"https://example.test/{n}",
+            }
+            for n in range(1, 5)
+        ],
+    )
+    database.replace_chapter_map(
+        "book-search", "operator",
+        [
+            MapEntry(("1",), ("1", "2"), True, source="operator"),
+            MapEntry(("2",), ("3", "4"), True, source="operator"),
+        ],
+    )
+    app.state.worker.enqueue = AsyncMock()
+    app.state.monitor._hunt_missing_volumes = AsyncMock(
+        return_value={"grabbed": [], "errors": []}
+    )
+    with TestClient(app) as client:
+        url = "/api/manga/book-search/chapters/search/automatic"
+        response = client.post(url, json={"chapter": None, "volume": "2"})
+        repeated = client.post(url, json={"chapter": None, "volume": "2"})
+    assert response.status_code == 200, response.text
+    assert response.json()["queued"] == 2
+    assert repeated.json()["queued"] == 0
+    assert {job["chapter_id"] for job in database.list_jobs()} == {
+        "book-search-3", "book-search-4",
+    }
+    assert app.state.worker.enqueue.await_count == 2

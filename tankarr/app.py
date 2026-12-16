@@ -4123,6 +4123,103 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=502, detail=f"Chapter release search failed: {exc}"
             ) from exc
 
+    async def automatic_search_book(manga_id: str, volume: str, manga: dict, response: dict):
+        """A book click is a scoped book-first search, then chapter recovery."""
+        number = canonical_number(volume)
+        units = load_series_units(database, manga_id)
+        group = next(
+            (book for book in units["books"] if canonical_number(book["volume"]) == number),
+            None,
+        )
+        if group and (group["owned"] or group["ignored"]):
+            return {
+                **response,
+                "state": "downloaded" if group["owned"] else "not_monitored",
+                "message": "This book is already in the library." if group["owned"] else "This book is ignored.",
+            }
+        if manga.get("library_status_override") == "up_to_date":
+            return {**response, "state": "not_monitored", "message": "The library is marked up to date."}
+        if group and group.get("covered_by_chapters"):
+            return {**response, "state": "downloaded", "message": "All chapters are on disk. Use Assemble volume to create the book."}
+
+        current = database.preferred_missing_releases(manga_id)
+        pending_books = {
+            str(item) for item in database.pending_book_volumes([manga_id]).get(manga_id, set())
+        }
+        for row in current:
+            if series_unit.is_volume_release(row) and row.get("queue_status"):
+                pending_books.update(database._volume_coverage(row.get("volume")))
+        if number in pending_books:
+            return {**response, "state": "already_queued", "message": "This whole volume is already being downloaded."}
+
+        slots = group.get("chapters", []) if group else []
+        active_chapters = any(slot.get("queue_status") for slot in slots)
+        if not active_chapters:
+            # Only whole books belong to this phase. A provider's volume tag
+            # on a chapter is not evidence that the release is a complete book.
+            direct = release_sources.releases_for_slot(manga_id, chapter=None, volume=volume)
+            book_ids = [
+                str(row["id"]) for row in direct if series_unit.is_volume_release(row)
+            ]
+            if book_ids:
+                queued = await monitor.queue_missing(manga_id, book_ids)
+                if queued:
+                    return {**response, "state": "queued", "queued": queued, "message": "The complete volume was queued."}
+            hunted = await monitor._hunt_missing_volumes(
+                {
+                    "manga": {"id": manga_id, "title": manga["title"]},
+                    "chapters": [{"chapter": None, "volume": volume, "queue_status": None, "blocked": False}],
+                }
+            )
+            grabbed = len(hunted.get("grabbed") or [])
+            response["errors"] = [str(error) for error in hunted.get("errors") or []]
+            if grabbed:
+                return {**response, "state": "queued", "grabbed": grabbed, "message": "The complete volume was sent to the download client."}
+
+        if database.enforce_complete_volumes:
+            return {**response, "state": "volumes_only", "message": "No complete volume was queued. Complete-volumes-only mode prevents chapter recovery."}
+        if not group or not group.get("exact"):
+            return {**response, "message": "No complete volume was queued. Confirm the book boundaries before searching its chapters."}
+
+        # Use the canonical group shown on the series page, not the often
+        # absent or inaccurate volume tags supplied by download sources.
+        missing = [
+            slot for slot in slots
+            if slot.get("missing") and not slot.get("ignored") and not slot.get("queue_status")
+        ]
+        ids = list(dict.fromkeys(
+            str(row["id"])
+            for slot in missing
+            for row in slot.get("releases", [])
+            if not row.get("downloaded") and not series_unit.is_volume_release(row)
+        ))
+        reasons: dict[str, list[str]] = {}
+        jobs = await service.create_missing_download_jobs(
+            manga_id, ids, explicit_chapter=True, explain=reasons
+        ) if ids else []
+        queued = 0
+        for job in jobs:
+            if job["status"] == "queued":
+                await worker.enqueue(job["id"])
+                queued += 1
+        if queued:
+            return {
+                **response, "state": "queued", "queued": queued,
+                "message": f"Queued {queued} missing chapter(s) for Book {volume}.",
+                "errors": [],
+            }
+        if active_chapters:
+            return {**response, "state": "already_queued", "message": "Chapters of this book are already queued; no additional eligible chapters were found."}
+        logger.info("Explicit book search refused for %s volume %s: %s", manga_id, volume, reasons)
+        details = list(dict.fromkeys(
+            reason for release_id in ids for reason in reasons.get(release_id, [])
+            if not reason.startswith(("Another eligible source", "Outside the requested"))
+        ))
+        return {
+            **response,
+            "message": "No missing chapter could be queued for this book." + (" " + "; ".join(details[:3]) if details else ""),
+        }
+
     @app.post("/api/manga/{manga_id}/chapters/search/automatic")
     async def automatic_search_chapter(manga_id: str, request: ChapterSearchRequest):
         """Queue the best verified release for one canonical chapter slot."""
@@ -4147,6 +4244,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "message": "No verified automatic match was found. Use Interactive Search to review every result.",
                 "errors": [],
             }
+            if request.chapter is None and request.volume is not None:
+                return await automatic_search_book(manga_id, request.volume, manga, response)
             if any(release.get("downloaded") for release in direct_releases):
                 response.update(
                     state="downloaded",
