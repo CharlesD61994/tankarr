@@ -43,6 +43,7 @@ from typing import Any
 from tankarr.series_form import _is_webtoon
 from tankarr.series_summary import publication_summary
 from tankarr.source_numbering import is_not_yet_released, is_special_title
+from tankarr.chapter_map import prologue_index
 
 SERIES_UNITS = ("chapters", "volumes")
 AUTOMATIC = "automatic"
@@ -423,6 +424,7 @@ def normalize_chapter_releases(
 
     dropped: dict[str, int] = defaultdict(int)
     by_source: dict[str, list[tuple[Decimal, dict[str, Any]]]] = defaultdict(list)
+    preludes: dict[tuple[str, str], dict[str, Any]] = {}
     for release in releases:
         if (
             is_special_title(release.get("title"))
@@ -432,6 +434,13 @@ def normalize_chapter_releases(
             continue
         if is_volume_release(release):
             dropped["not_a_chapter"] += 1
+            continue
+        chapter = str(release.get("chapter") or "")
+        if prologue_index(chapter) is not None and chapter in canonical_labels:
+            if not is_not_yet_released(release) or release.get("downloaded"):
+                key = (_source_key(release), chapter)
+                if key not in preludes or _rank(release) > _rank(preludes[key]):
+                    preludes[key] = release
             continue
         number = _number(release.get("chapter"))
         if number is None:
@@ -454,7 +463,7 @@ def normalize_chapter_releases(
             int(n) for n, _r in items if n == n.to_integral_value()
         )
 
-    kept: list[dict[str, Any]] = []
+    kept: list[dict[str, Any]] = list(preludes.values())
     for items in by_source.values():
         integers_here = {int(n) for n, _r in items if n == n.to_integral_value()}
         # rule 1: one release per (source, integer). The volume label a
