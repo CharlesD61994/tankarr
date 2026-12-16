@@ -493,7 +493,14 @@ def register_native_reader_routes(
                 read, close, etag, media_type = await run_in_threadpool(
                     open_reader_page, release_id, page_index
                 )
-            headers = {"Cache-Control": "private, max-age=86400", "ETag": etag}
+            # Cover thumbnails must revalidate even for older files without
+            # a recorded hash; regular reader pages keep their existing cache.
+            cache_control = (
+                "private, no-cache"
+                if request.query_params.get("book_cover") == "1"
+                else "private, max-age=86400"
+            )
+            headers = {"Cache-Control": cache_control, "ETag": etag}
             try:
                 if request.headers.get("if-none-match") == etag:
                     return Response(status_code=304, headers=headers)

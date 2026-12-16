@@ -95,6 +95,20 @@ function volumeArtwork(manga: Manga, volume: string) {
   return manga.volume_metadata?.find((item) => sameVolumeKey(item.volume_key, volume));
 }
 
+export function ownedBookCoverUrl(manga: Manga, book: SeriesBookGroup): string | null {
+  if (!book.owned) return null;
+  // The same file as the reader action is authoritative, not artwork
+  // metadata that may refer to an older edition of this volume.
+  const file = book.files.find((item) => item.id === book.open_release_id)
+    ?? book.files.find((item) => Boolean(item.library_path));
+  if (file?.library_path && /\.cbz$/i.test(file.library_path)) {
+    const parameters = new URLSearchParams({ book_cover: "1" });
+    if (file.library_sha256) parameters.set("v", file.library_sha256);
+    return `/api/reader/books/${encodeURIComponent(file.id)}/pages/0?${parameters}`;
+  }
+  return volumeArtwork(manga, book.volume)?.artwork_url ?? null;
+}
+
 function volumeCoverIsManual(manga: Manga, volume: string): boolean {
   const data = volumeArtwork(manga, volume)?.data;
   return data?.artwork_selection_mode === "manual"
@@ -980,14 +994,7 @@ export default function SeriesPage({ id }: { id: string }) {
         onAssembleBook={(book) => void assembleVolumes([book])}
         onAssembleAll={(books) => void assembleVolumes(books)}
         onChooseBookCover={setVolumeCover}
-        bookCoverUrl={(book) => {
-          if (!book.owned) return null;
-          const artwork = volumeArtwork(manga, book.volume)?.artwork_url;
-          if (artwork) return artwork;
-          const cbz = book.files.find((file) => file.id === book.open_release_id && /\.cbz$/i.test(file.library_path ?? ""))
-            ?? book.files.find((file) => /\.cbz$/i.test(file.library_path ?? ""));
-          return cbz ? `/api/reader/books/${encodeURIComponent(cbz.id)}/pages/0` : null;
-        }}
+        bookCoverUrl={(book) => ownedBookCoverUrl(manga, book)}
         renderChapterRows={(chapters, book) => chapters.map((chapter) => {
           const best = chapter.releases.length ? preferredRelease(chapter.releases, manga.preferred_source_key) : undefined;
           const downloaded = chapter.releases.find((release) => release.id === chapter.open_release_id)

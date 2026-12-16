@@ -79,6 +79,7 @@ def _file_rows(releases: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
                 "language": str(release.get("language") or ""),
                 "pages": _pages(release.get("pages")),
                 "library_path": release.get("library_path"),
+                "library_sha256": release.get("library_sha256"),
                 "library_added_at": release.get("library_added_at"),
                 "library_added_estimated": bool(release.get("library_added_estimated")),
             }
