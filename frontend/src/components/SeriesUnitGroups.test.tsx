@@ -353,3 +353,19 @@ it("displays a miniature only for owned volumes and retains accessible search an
   expect(within(owned).getByRole("link", { name: "Read book 1 in Stump" })).toBeTruthy();
   expect(within(missing).getByRole("button", { name: "Automatically search book 2" })).toBeTruthy();
 });
+
+
+it("places unassigned prologues before book chapters in ascending order", () => {
+  view(data([
+    book("1", [chapter("1"), chapter("2"), chapter("205.5"), chapter("-108")]),
+  ], {
+    form: "chapters",
+    unassigned_chapters: [chapter("prologue:16"), chapter("prologue:2"), chapter("prologue:1"), chapter("prologue:10")],
+  }), undefined, true);
+  const labels = () => within(screen.getByRole("region", { name: "Chapters" }))
+    .getAllByRole("cell").map((cell) => cell.textContent);
+  const expected = ["prologue:1", "prologue:2", "prologue:10", "prologue:16", "1", "2", "205.5", "-108"].map((label) => `Chapter ${label}`);
+  expect(labels()).toEqual(expected);
+  fireEvent.change(screen.getByLabelText("Order series units"), { target: { value: "descending" } });
+  expect(labels()).toEqual([...expected].reverse());
+});
