@@ -517,6 +517,41 @@ def register_chapter_map_routes(
         except KeyError as exc:
             raise HTTPException(404, "Series not found") from exc
 
+    @app.get("/api/manga/{manga_id}/chapter-map/wikipedia")
+    async def search_wikipedia(
+        manga_id: str,
+        article: str | None = Query(default=None, max_length=240),
+        language: str = Query(default="en", pattern="^(en|fr)$"),
+    ):
+        from tankarr.catalogue_consensus import managed_volume_count
+        from tankarr.chapter_mapping import effective_edition_book_count
+        from tankarr.wikipedia_book_map import find_wikipedia_book_map
+
+        def context():
+            with database.read_snapshot():
+                manga = database.get_manga(manga_id, include_logical_counts=False)
+                metadata = (database.get_series_metadata(manga_id) or {}).get("data") or {}
+                expected = effective_edition_book_count(manga) or managed_volume_count(metadata)
+                if expected is None:
+                    try:
+                        expected = int(metadata.get("volume_count") or manga.get("last_volume") or 0) or None
+                    except (TypeError, ValueError):
+                        expected = None
+                return manga["title"], expected
+        try:
+            title, expected = await asyncio.to_thread(context)
+            result = await asyncio.wait_for(
+                find_wikipedia_book_map(title, expected, article, language),
+                timeout=28,
+            )
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        except KeyError as exc:
+            raise HTTPException(404, "Series not found") from exc
+        except TimeoutError as exc:
+            raise HTTPException(504, "Wikipedia lookup timed out. Try a specific article title.") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     async def change(
         manga_id: str,
         boundaries,
