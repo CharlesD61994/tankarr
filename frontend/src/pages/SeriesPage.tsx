@@ -2093,7 +2093,7 @@ function ChapterRows({
         </td>
         <td className="col-chapter">
           <span className="chapter-label">
-            {chapter.chapter ? t("Chapter {number}", { number: chapter.chapter }) : chapter.volume ? t("Volume {number}", { number: chapter.volume }) : t("Book")}
+            {chapter.chapter?.startsWith("prologue:") ? t("Prologue {number}", { number: chapter.chapter.slice("prologue:".length) }) : chapter.chapter ? t("Chapter {number}", { number: chapter.chapter }) : chapter.volume ? t("Volume {number}", { number: chapter.volume }) : t("Book")}
           </span>
           {downloaded?.pages && downloaded.pages > 0 ? (
             <span className="muted small chapter-subtitle"> · {tn(downloaded.pages, "{count} page", "{count} pages")}</span>
