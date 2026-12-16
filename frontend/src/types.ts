@@ -473,7 +473,12 @@ export type ChapterIndex = {
 
 export type ChapterMapBoundary = { volume: string; first_chapter: string };
 
+export type ExactBookMap = { volume: string; chapters: string[] };
+export type ChapterMapDiagnostics = { catalogue_count?: number | string | null; catalogue_count_source?: string | null; provider_last_chapter?: number | string | null; observed_last_chapter?: string | null; observed_distinct_chapters: number; suspect_count: boolean; manual_count?: number | null };
 export type ChapterMapState = {
+  books?: ExactBookMap[];
+  requires_exact_map?: boolean;
+  diagnostics?: ChapterMapDiagnostics;
   boundaries: ChapterMapBoundary[];
   suggestions: ChapterMapBoundary[];
   last_known_chapter: string | null;
@@ -483,6 +488,8 @@ export type ChapterMapState = {
 };
 
 export type ChapterMapPreview = {
+  books?: ExactBookMap[];
+  diagnostics?: ChapterMapDiagnostics;
   boundaries: ChapterMapBoundary[];
   intervals: { volume: string; first_chapter: string; last_chapter: string; chapters: string[] }[];
   warnings: string[];
