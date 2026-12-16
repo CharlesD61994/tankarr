@@ -480,6 +480,8 @@ export type WikipediaBookMap = {
   unresolved: { volume: string; description: string }[];
   unresolved_count: number;
   duplicates: string[];
+  duplicate_entries?: { volume: string; position: number; label: string; description: string }[];
+  resolved_duplicates?: { volume: string; position: number; label: string; description: string; matched_label: string }[];
   source: string;
   language: string;
   article: string;
