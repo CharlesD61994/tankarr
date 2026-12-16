@@ -1729,10 +1729,14 @@ select.input option {
   padding: 4px;
 }
 
-.chapter-table .chapter-actions > .btn-icon > .icon,
-.chapter-table .monitor-toggle > .icon {
+.chapter-table .chapter-actions > .btn-icon > .icon {
   width: 22px;
   height: 22px;
+}
+
+.chapter-table .monitor-toggle > .icon {
+  width: 24px;
+  height: 24px;
 }
 
 .chapter-table .monitor-toggle {
