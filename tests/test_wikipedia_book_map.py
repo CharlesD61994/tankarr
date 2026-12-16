@@ -1,0 +1,49 @@
+from tankarr.wikipedia_book_map import chapter_labels, parse_volume_lists
+
+
+def volume(n, entries):
+    # Wikipedia graphic novel lists use a volume/date/ISBN row and an
+    # immediately following spanning cell containing the chapter list.
+    return (
+        f'<tr><th>{n}</th><td>2008<sup>[1]</sup></td>'
+        '<td>978-1-59116-441-8</td></tr>'
+        '<tr><td colspan="3"><ul>'
+        + "".join(f"<li>{entry}</li>" for entry in entries)
+        + "</ul></td></tr>"
+        '<tr><td colspan="3"><p>Summary, not chapter numbers.</p></td></tr>'
+    )
+
+
+def test_numbered_chapters_and_ranges():
+    assert chapter_labels('002–005. "Nosferatu Zodd (1–4)"', "Berserk") == ["2", "3", "4", "5"]
+    assert chapter_labels('Bleach-108. Turn Back the Pendulum', "Bleach") == ["-108"]
+    assert chapter_labels('Bleach0.8. a wonderful error', "Bleach") == ["0.8"]
+    assert chapter_labels('Gaiden. "The Military Festival"', "Fullmetal Alchemist") == []
+    assert chapter_labels('"The Golden Age (2–6)"', "Berserk") == []
+
+
+def test_order_and_bonus_warning():
+    html = "<table>" + volume(1, ["Bleach2. A", "Bleach-108. B", "Bleach0.8. C", "Bonus"]) + "</table>"
+    result = parse_volume_lists(html, "Bleach")
+    assert result["books"] == [{"volume": "1", "chapters": ["2", "-108", "0.8"]}]
+    assert result["unresolved_count"] == 1
+    assert result["unresolved"][0]["volume"] == "1"
+
+
+def test_standard_and_deluxe_tables_are_not_mixed():
+    html = "<table>" + volume(1, ['001. "A"']) + volume(2, ['002. "B"']) + "</table>"
+    html += "<table>" + volume(1, ['003. "Deluxe"']) + "</table>"
+    result = parse_volume_lists(html, "Example")
+    assert [b["chapters"] for b in result["books"]] == [["1"], ["2"]]
+
+
+def test_unnumbered_first_book_and_duplicate_are_reported():
+    html = "<table>" + volume(1, ['"Unnumbered"']) + volume(2, ['002. "A"']) + volume(3, ['002. "B"']) + "</table>"
+    result = parse_volume_lists(html, "Example")
+    assert result["missing_volumes"] == ["1"]
+    assert result["duplicates"] == ["2"]
+
+
+def test_nested_list_cells_and_signed_chapters():
+    html = '<table><tr><th>1</th><td>2008</td><td>978-1-59116-441-8</td></tr><tr><td colspan="3"><table><tr><td><ul><li>Bleach-108. A<sup>[2]</sup></li><li>Bleach-107. B</li></ul></td></tr></table></td></tr></table>'
+    assert parse_volume_lists(html, "Bleach")["books"] == [{"volume": "1", "chapters": ["-108", "-107"]}]
