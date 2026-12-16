@@ -78,7 +78,7 @@ type MetadataRefreshNotice = {
 
 type FileDeletionTarget =
   | { kind: "chapter"; chapter: Chapter }
-  | { kind: "volume"; volume: string; language: string; chapters: Pick<Chapter, "id" | "library_path">[] }
+  | { kind: "volume"; volume: string; language: string; chapters: Pick<Chapter, "id" | "library_path" | "title">[] }
   | { kind: "duplicates"; chapters: Chapter[]; volume: string };
 
 const ACTIVE_JOB_STATUSES = new Set(["queued", "running", "downloading", "packaging", "importing"]);
