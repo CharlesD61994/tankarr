@@ -230,7 +230,7 @@ it("reads back an imported map and restores it when the editor is reopened", asy
   fireEvent.change(rendered.container.querySelector('input[type="file"]')!, { target: { files: [file] } });
   await waitFor(() => expect((screen.getByRole("textbox", { name: "First chapter in row 2" }) as HTMLInputElement).value).toBe("6"));
   vi.mocked(api.saveChapterMap).mockImplementationOnce(async () => {
-    vi.mocked(api.chapterMap).mockResolvedValue({ ...state, boundaries: imported });
+    vi.mocked(api.chapterMap).mockResolvedValue({ ...state, boundaries: imported, saved_last_chapter: "10" });
     return { ...preview, boundaries: imported };
   });
   fireEvent.click(await previewChanges());
