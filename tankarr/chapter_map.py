@@ -98,6 +98,25 @@ def canonical_label(value: object) -> str | None:
     return "0" if number == 0 else text or None
 
 
+def prologue_index(value: object) -> int | None:
+    match = re.fullmatch(r"prologue:([1-9]\d{0,3})", str(value or "").strip(), re.I)
+    return int(match.group(1)) if match else None
+
+
+def canonical_chapter_label(value: object) -> str | None:
+    """Chapter identity, distinct from a numeric volume or range endpoint."""
+    index = prologue_index(value)
+    return f"prologue:{index}" if index is not None else canonical_label(value)
+
+
+def chapter_order_key(value: object) -> tuple[int, Decimal | str]:
+    index = prologue_index(value)
+    if index is not None:
+        return (-1, Decimal(index))
+    number = canonical_label(value)
+    return (0, Decimal(number)) if number is not None else (1, str(value))
+
+
 def entries_from_boundaries(
     boundaries: Iterable[dict[str, Any]],
     *,
@@ -183,12 +202,13 @@ def entries_from_exact_books(books: Iterable[dict[str, Any]]) -> list[MapEntry]:
         for raw in book.get("chapters", ()):
             if len(str(raw)) > 32:
                 raise ValueError("Chapter label too long")
-            label = canonical_label(raw)
+            label = canonical_chapter_label(raw)
             if label is None:
-                raise ValueError("Exact map chapter labels must be signed numeric or decimal; export the source list for other numbering")
-            number = Decimal(label)
-            if number.adjusted() > 8 or number.as_tuple().exponent < -32:
-                raise ValueError("Exact map chapter exceeds supported numbering precision")
+                raise ValueError("Exact map requires numeric or prologue:N chapter labels")
+            if prologue_index(label) is None:
+                number = Decimal(label)
+                if number.adjusted() > 8 or number.as_tuple().exponent < -32:
+                    raise ValueError("Exact map chapter exceeds supported numbering precision")
             if label in seen_chapters:
                 raise ValueError(f"Chapter {label} appears more than once in the exact map")
             seen_chapters.add(label)
@@ -216,7 +236,7 @@ def ordered_book_chapters(entries: Iterable[MapEntry], volume: str) -> list[str]
     ]
     if len(operator) == 1 and set(operator[0].chapters) == required:
         return list(operator[0].chapters)
-    return sorted(required, key=Decimal)
+    return sorted(required, key=chapter_order_key)
 
 
 def resolved_map(entries: Iterable[MapEntry], *, raw: bool = False) -> list[MapEntry]:
@@ -240,7 +260,7 @@ def effective_entries(entries: Iterable[MapEntry]) -> list[MapEntry]:
         MapEntry(
             tuple(canonical_label(volume) or volume for volume in entry.volumes),
             tuple(
-                canonical_label(chapter) or chapter
+                canonical_chapter_label(chapter) or chapter
                 for chapter in entry.chapters
                 if str(chapter).strip()
             ),
@@ -492,7 +512,7 @@ def coverage_for_chapter(
 ) -> Coverage:
     """Decide whether one chapter is covered by the volumes that are owned."""
 
-    label = canonical_label(chapter)
+    label = canonical_chapter_label(chapter)
     if label is None or not owned_volumes:
         return Coverage()
     entry_list = effective_entries(entries)
