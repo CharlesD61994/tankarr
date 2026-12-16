@@ -44,7 +44,31 @@ function validatedRows(rows: ChapterMapBoundary[]): ChapterMapBoundary[] {
   return result;
 }
 
-type Preview = { kind: "save" | "remove"; result: ChapterMapPreview; boundaries: ChapterMapBoundary[]; lastChapter?: string };
+type ExactBook = { volume: string; chapters: string[] };
+
+function exactBooks(data: unknown): ExactBook[] {
+  if (!Array.isArray(data) || !data.length || data.length > MAX_BOUNDARIES) throw new Error("Expected a non-empty books array");
+  const seenVolumes = new Set<string>(), seenChapters = new Set<string>();
+  return data.map(book => {
+    if (!book || typeof book !== "object" || !Array.isArray(book.chapters) || !book.chapters.length) throw new Error("Each book needs a volume and chapters array");
+    const volume = decimal(String(book.volume));
+    if (!volume || compareDecimal(volume, "1") < 0 || seenVolumes.has(volume)) throw new Error("Invalid or duplicate book number");
+    seenVolumes.add(volume);
+    const chapters = book.chapters.map((value: unknown) => {
+      const raw = String(value).trim();
+      const normalized = decimal(raw.replace(/^-/, ""));
+      if (normalized === null || raw.length > 32) throw new Error("Use signed numeric or decimal chapter labels. Export the source chapter list for other labels.");
+      const label = raw.startsWith("-") && normalized !== "0" ? "-" + normalized : normalized;
+      if (seenChapters.has(label)) throw new Error("Duplicate chapter " + label);
+      seenChapters.add(label);
+      if (seenChapters.size > 10000) throw new Error("At most 10000 chapters");
+      return label;
+    });
+    return {volume, chapters};
+  }).sort((a, b) => compareDecimal(a.volume, b.volume));
+}
+
+type Preview = { kind: "save" | "remove"; result: ChapterMapPreview; boundaries: ChapterMapBoundary[]; lastChapter?: string; books?: ExactBook[] };
 
 export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
   mangaId: string;
@@ -55,6 +79,7 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
   const [saved, setSaved] = useState<ChapterMapState | null>(null);
   const [rows, setRows] = useState<ChapterMapBoundary[]>([]);
   const [lastChapter, setLastChapter] = useState("");
+  const [exactDraft, setExactDraft] = useState<string | null>(null);
   const [fromSuggestions, setFromSuggestions] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState<"load" | "preview" | "save" | null>("load");
@@ -82,6 +107,7 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
       if (current !== version.current) return;
       setSaved(result);
       setLastChapter("");
+      setExactDraft(result.requires_exact_map && result.books ? JSON.stringify({books: result.books}, null, 2) : null);
       setRows(result.boundaries.length ? result.boundaries : result.suggestions);
       setFromSuggestions(!result.boundaries.length && result.suggestions.length > 0);
     } catch (caught) {
@@ -110,14 +136,15 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
     setPreview(null);
     setBusy("preview");
     try {
-      const boundaries = kind === "save" ? validatedRows(rows) : [];
-      const end = kind === "save" && lastChapter.trim() ? decimal(lastChapter) : undefined;
+      const books = kind === "save" && exactDraft !== null ? exactBooks(JSON.parse(exactDraft).books) : undefined;
+      const boundaries = kind === "save" && !books ? validatedRows(rows) : [];
+      const end = kind === "save" && !books && lastChapter.trim() ? decimal(lastChapter) : undefined;
       if (end === null) throw new Error("Enter a valid last chapter.");
       if (end && compareDecimal(end, boundaries.at(-1)!.first_chapter) < 0) throw new Error("The last chapter must not precede the last book.");
       const result = kind === "save"
-        ? (end ? await api.previewChapterMap(mangaId, boundaries, controller.signal, end) : await api.previewChapterMap(mangaId, boundaries, controller.signal))
+        ? (books ? await api.previewExactBookMap(mangaId, books, controller.signal) : end ? await api.previewChapterMap(mangaId, boundaries, controller.signal, end) : await api.previewChapterMap(mangaId, boundaries, controller.signal))
         : await api.previewChapterMapRemoval(mangaId, controller.signal);
-      if (current === version.current) setPreview({ kind, result, boundaries, lastChapter: end });
+      if (current === version.current) setPreview({ kind, result, boundaries, lastChapter: end, books });
     } catch (caught) {
       if (current === version.current) setError(caught instanceof Error ? caught.message : String(caught));
     } finally { if (current === version.current) setBusy(null); }
@@ -132,7 +159,7 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
     setError(null);
     try {
       const result = preview.kind === "save"
-        ? (preview.lastChapter ? await api.saveChapterMap(mangaId, preview.boundaries, preview.result.confirmation_snapshot, controller.signal, preview.lastChapter) : await api.saveChapterMap(mangaId, preview.boundaries, preview.result.confirmation_snapshot, controller.signal))
+        ? (preview.books ? await api.saveExactBookMap(mangaId, preview.books, preview.result.confirmation_snapshot, controller.signal) : preview.lastChapter ? await api.saveChapterMap(mangaId, preview.boundaries, preview.result.confirmation_snapshot, controller.signal, preview.lastChapter) : await api.saveChapterMap(mangaId, preview.boundaries, preview.result.confirmation_snapshot, controller.signal))
         : await api.removeChapterMap(mangaId, preview.result.confirmation_snapshot, controller.signal);
       if (current !== version.current) return;
       const persisted = await api.chapterMap(mangaId, controller.signal);
@@ -143,7 +170,8 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
           decimal(row.volume) === expected[index].volume &&
           decimal(row.first_chapter) === expected[index].first_chapter);
       const endMatches = !preview.lastChapter || decimal(persisted.saved_last_chapter ?? "") === preview.lastChapter;
-      if (!matches(result.boundaries) || !matches(persisted.boundaries) || !endMatches) {
+      const bookMatches = preview.books ? JSON.stringify(persisted.books) === JSON.stringify(preview.books) && JSON.stringify(result.books) === JSON.stringify(preview.books) : matches(result.boundaries) && matches(persisted.boundaries);
+      if (!bookMatches || !endMatches) {
         setPreview(null);
         setError(t("The saved book boundaries could not be verified. Your draft has been kept. Preview and save again."));
         return;
@@ -179,6 +207,8 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
       {!preview ? saved.last_known_chapter !== null ? <p>{t("Last known canonical chapter:")} <strong>{saved.last_known_chapter}</strong></p> : <p className="banner banner-warn">{t("The last canonical chapter is not known. Enter the verified final chapter to confirm a complete map.")}</p> : null}
       {warnings.map((warning) => <p key={warning} className="banner banner-warn">{warning}</p>)}
       {!preview ? <>
+        {saved.diagnostics ? <section className="banner banner-info"><p>{t("Catalogue chapter count")}: {saved.diagnostics.catalogue_count ?? "—"} ({saved.diagnostics.catalogue_count_source ?? "unknown source"})</p><p>{t("Observed source endpoint")}: {saved.diagnostics.observed_last_chapter ?? "—"} · {saved.diagnostics.observed_distinct_chapters} {t("distinct mapped labels")}</p><p>{t("Provider endpoint")}: {saved.diagnostics.provider_last_chapter ?? "—"}</p></section> : null}
+        {exactDraft !== null ? <><p>{t("Exact book map — explicit chapter order")}</p><textarea className="input" rows={12} aria-label="Exact book map JSON" value={exactDraft} onChange={event => { edit(rows); setExactDraft(event.target.value); }} /></> : <>
         <label>{t("Last chapter (optional override)")}
           <input className="input" type="number" min="0" step="any" value={lastChapter} onChange={(event) => { edit(rows); setLastChapter(event.target.value); }} placeholder={saved.saved_last_chapter ?? saved.last_known_chapter ?? ""} />
         </label>
@@ -192,6 +222,7 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
           </tr>)}
         </tbody></table></div>
         {!rows.length ? <p className="muted">{t("No boundaries in this draft. Add the books you can verify.")}</p> : null}
+        </>}
         <div className="toolbar-group">
           <label className="btn">{t("Import map JSON")}
             <input type="file" accept="application/json,.json" hidden onChange={async event => {
@@ -203,6 +234,10 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
                 if (file.size > 256 * 1024) throw new Error("Map JSON must be smaller than 256 KiB");
                 const parsed: unknown = JSON.parse(await file.text());
                 if (current !== version.current) return;
+                if (parsed && typeof parsed === "object" && "books" in parsed) {
+                  const books = exactBooks(parsed.books);
+                  edit([]); setExactDraft(JSON.stringify({books}, null, 2)); setLastChapter(""); setFromSuggestions(false); return;
+                }
                 const data = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === "object" && "boundaries" in parsed ? parsed.boundaries : null);
                 if (!Array.isArray(data)) throw new Error("Expected a boundaries array");
                 const imported = data.map(row => {
@@ -213,13 +248,22 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
                 const importedEnd = endValue === undefined ? "" : decimal(String(endValue));
                 if (importedEnd === null) throw new Error("Invalid last_chapter in map JSON");
                 edit(validatedRows(imported));
+                setExactDraft(null);
                 setLastChapter(importedEnd);
                 setFromSuggestions(false);
               } catch (caught) { if (current === version.current) setError(String(caught)); }
             }} />
           </label>
-          <button type="button" className="btn" disabled={rows.length >= MAX_BOUNDARIES} onClick={() => edit([...rows, { volume: "", first_chapter: "" }])}>{t("Add book boundary")}</button>
-          {saved.boundaries.length > 0 && saved.suggestions.length > 0 ? <button type="button" className="btn" onClick={() => { edit(saved.suggestions); setFromSuggestions(true); }}>{t("Use catalogue suggestions")}</button> : null}
+          <button type="button" className="btn" disabled={busy !== null} onClick={async () => {
+            try {
+              const data = await api.exportSourceChapters(mangaId);
+              const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: "application/json"}));
+              const link = document.createElement("a"); link.href = url; link.download = "tankarr-source-chapters.json"; document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+            } catch (caught) { setError(String(caught)); }
+          }}>{t("Export source chapters")}</button>
+          {exactDraft === null ? <button type="button" className="btn" disabled={busy !== null} onClick={() => { edit(rows); setExactDraft(JSON.stringify({books: saved.books?.length ? saved.books : []}, null, 2)); }}>{t("Edit exact book map")}</button> : null}
+          <button type="button" className="btn" disabled={exactDraft !== null || rows.length >= MAX_BOUNDARIES} onClick={() => edit([...rows, { volume: "", first_chapter: "" }])}>{t("Add book boundary")}</button>
+          {saved.boundaries.length > 0 && saved.suggestions.length > 0 ? <button type="button" className="btn" onClick={() => { edit(saved.suggestions); setExactDraft(null); setFromSuggestions(true); }}>{t("Use catalogue suggestions")}</button> : null}
           {saved.boundaries.length > 0 ? <button type="button" className="btn btn-danger" disabled={busy !== null} onClick={() => void previewChanges("remove")}>{t("Preview removing operator map")}</button> : null}
         </div>
       </> : <section aria-label={t("Boundary change preview")}>
