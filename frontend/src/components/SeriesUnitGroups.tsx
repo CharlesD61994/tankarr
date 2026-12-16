@@ -15,7 +15,7 @@ export type GroupActions = {
   bookmark?: ReaderLink["bookmark"];
   readerUrl: (releaseId: string) => string | undefined;
   onSetBookMonitoring: (book: SeriesBookGroup, state: VolumeMonitorState) => void;
-  onAutomaticSearchBook: (book: SeriesBookGroup) => void;
+  onAutomaticSearchBook: (book: SeriesBookGroup, chaptersOnly?: boolean) => void;
   onSearchBook: (book: SeriesBookGroup) => void;
   onDeleteBookFiles: (book: SeriesBookGroup) => void;
   onRetireDuplicates: (book: SeriesBookGroup) => void;
@@ -96,7 +96,9 @@ function BookRow({ book, chapters, filter, order, ...actions }: GroupActions & {
   const bookDetails = book.pages ? tn(book.pages, "{count} page", "{count} pages") : t("On disk");
   const description = book.owned
     ? bookDetails
-    : book.plan_text
+    : plan === "missing" || plan === "partial"
+      ? t("Search selected missing chapters")
+      : book.plan_text
       ?? (plan === "book" ? bookDetails
       : plan === "assemble" ? t("All chapters on disk")
         : plan === "partial" ? t("{downloaded} of {total} chapters", { downloaded: book.downloaded_chapter_count, total: book.chapter_count })
@@ -104,7 +106,7 @@ function BookRow({ book, chapters, filter, order, ...actions }: GroupActions & {
   const primary = readyToAssemble(book) && actions.onAssembleBook
       ? <button type="button" className="btn btn-small" disabled={actions.busy} aria-label={t("Assemble volume {volume}", { volume: book.volume })} onClick={() => actions.onAssembleBook?.(book)}>{t("Assemble volume")}</button>
       : plan === "missing" || plan === "partial"
-      ? <button type="button" className="btn btn-small book-search-action" disabled={actions.busy} aria-label={t("Automatically search book {volume}", { volume: book.volume })} title={t("Search")} onClick={() => actions.onAutomaticSearchBook(book)}><Icon name="search" size={22} /><span>{t("Search")}</span></button>
+      ? <button type="button" className="btn btn-small book-search-action" disabled={actions.busy} aria-label={t("Automatically search book {volume}", { volume: book.volume })} title={t("Search selected missing chapters")} onClick={() => actions.onAutomaticSearchBook(book, true)}><Icon name="search" size={22} /><span>{t("Search")}</span></button>
       : null;
   return <section className={`book-row${book.estimated && !book.owned ? " is-estimated" : ""}${book.ignored ? " is-ignored" : ""}`} aria-label={t("Book {volume}", { volume: book.volume })}>
     <div className="book-row-line">

@@ -4123,8 +4123,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=502, detail=f"Chapter release search failed: {exc}"
             ) from exc
 
-    async def automatic_search_book(manga_id: str, volume: str, manga: dict, response: dict):
-        """A book click is a scoped book-first search, then chapter recovery."""
+    async def automatic_search_book(
+        manga_id: str, volume: str, manga: dict, response: dict, *, chapters_only: bool = False
+    ):
+        """Search a book, or only its selected missing chapters on explicit request."""
         number = canonical_number(volume)
         units = load_series_units(database, manga_id)
         group = next(
@@ -4154,7 +4156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         slots = group.get("chapters", []) if group else []
         active_chapters = any(slot.get("queue_status") for slot in slots)
-        if not active_chapters:
+        if not chapters_only and not active_chapters:
             # Only whole books belong to this phase. A provider's volume tag
             # on a chapter is not evidence that the release is a complete book.
             direct = release_sources.releases_for_slot(manga_id, chapter=None, volume=volume)
@@ -4177,16 +4179,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return {**response, "state": "queued", "grabbed": grabbed, "message": "The complete volume was sent to the download client."}
 
         if database.enforce_complete_volumes:
-            return {**response, "state": "volumes_only", "message": "No complete volume was queued. Complete-volumes-only mode prevents chapter recovery."}
+            return {**response, "state": "volumes_only", "message": "Complete-volumes-only mode prevents chapter recovery."}
         if not group or not group.get("exact"):
-            return {**response, "message": "No complete volume was queued. Confirm the book boundaries before searching its chapters."}
+            return {**response, "message": "Confirm the book boundaries before searching its chapters."}
 
         # Use the canonical group shown on the series page, not the often
         # absent or inaccurate volume tags supplied by download sources.
         missing = [
             slot for slot in slots
             if slot.get("missing") and not slot.get("ignored") and not slot.get("queue_status")
+            and (not chapters_only or slot.get("monitored"))
         ]
+        if chapters_only and not missing and not active_chapters:
+            return {**response, "state": "not_monitored", "message": f"No selected missing chapters in Book {volume}."}
         ids = list(dict.fromkeys(
             str(row["id"])
             for slot in missing
@@ -4221,7 +4226,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     @app.post("/api/manga/{manga_id}/chapters/search/automatic")
-    async def automatic_search_chapter(manga_id: str, request: ChapterSearchRequest):
+    async def automatic_search_chapter(
+        manga_id: str, request: ChapterSearchRequest, chapters_only: bool = False
+    ):
         """Queue the best verified release for one canonical chapter slot."""
 
         if request.chapter is None and request.volume is None:
@@ -4245,7 +4252,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "errors": [],
             }
             if request.chapter is None and request.volume is not None:
-                return await automatic_search_book(manga_id, request.volume, manga, response)
+                return await automatic_search_book(
+                    manga_id, request.volume, manga, response, chapters_only=chapters_only
+                )
             if any(release.get("downloaded") for release in direct_releases):
                 response.update(
                     state="downloaded",

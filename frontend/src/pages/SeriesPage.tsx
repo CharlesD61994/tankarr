@@ -511,11 +511,11 @@ export default function SeriesPage({ id }: { id: string }) {
     }
   }
 
-  async function searchOneMissing(chapter: Pick<LogicalChapter, "key" | "chapter" | "volume">) {
+  async function searchOneMissing(chapter: Pick<LogicalChapter, "key" | "chapter" | "volume">, chaptersOnly = false) {
     setAutomaticSearchKey(chapter.key);
     try {
       await run(
-        () => api.automaticSearchChapter(id, chapter.chapter, chapter.volume),
+        () => api.automaticSearchChapter(id, chapter.chapter, chapter.volume, chaptersOnly),
         (result) => ({
           kind: result.state === "queued" ? "success" : "info",
           text: result.errors.length
@@ -991,7 +991,7 @@ export default function SeriesPage({ id }: { id: string }) {
             : state === "monitored" ? t("Book {volume} explicitly monitored.", { volume: book.volume })
               : t("Book {volume} now follows the series monitoring profile.", { volume: book.volume }),
         )}
-        onAutomaticSearchBook={(book) => void searchOneMissing({ key: book.key, chapter: null, volume: book.volume })}
+        onAutomaticSearchBook={(book, chaptersOnly) => void searchOneMissing({ key: book.key, chapter: null, volume: book.volume }, chaptersOnly)}
         onSearchBook={(book) => setChapterSearch({ key: book.key, chapter: null, volume: book.volume })}
         onDeleteBookFiles={(book) => {
           const chapters = (manga.chapters ?? []).filter((release) => release.downloaded && release.volume === book.volume && release.language === manga.preferred_language);

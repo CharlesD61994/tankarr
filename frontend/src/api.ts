@@ -440,9 +440,10 @@ export const api = {
     id: string,
     chapter: string | null,
     volume: string | null,
+    chaptersOnly = false,
   ) =>
     request<ChapterAutomaticSearchResponse>(
-      `/api/manga/${encodeURIComponent(id)}/chapters/search/automatic`,
+      `/api/manga/${encodeURIComponent(id)}/chapters/search/automatic${chaptersOnly ? "?chapters_only=true" : ""}`,
       {
         method: "POST",
         body: JSON.stringify({ chapter, volume }),

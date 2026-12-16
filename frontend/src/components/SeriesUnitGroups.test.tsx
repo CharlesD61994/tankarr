@@ -187,7 +187,7 @@ it("puts the primary action on the row and the rest behind the menu", () => {
   fireEvent.click(screen.getByRole("button", { name: "Delete files for book 2" }));
   expect(actions.onDeleteBookFiles).toHaveBeenCalledWith(owned);
   fireEvent.click(screen.getByRole("button", { name: "Automatically search book 3" }));
-  expect(actions.onAutomaticSearchBook).toHaveBeenCalledWith(missing);
+  expect(actions.onAutomaticSearchBook).toHaveBeenCalledWith(missing, true);
 });
 
 it("filters to problems only and explains an all-clear series", () => {
