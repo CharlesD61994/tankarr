@@ -115,7 +115,7 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
       if (end === null) throw new Error("Enter a valid last chapter.");
       if (end && compareDecimal(end, boundaries.at(-1)!.first_chapter) < 0) throw new Error("The last chapter must not precede the last book.");
       const result = kind === "save"
-        ? await api.previewChapterMap(mangaId, boundaries, controller.signal, ...(end ? [end] as const : []))
+        ? (end ? await api.previewChapterMap(mangaId, boundaries, controller.signal, end) : await api.previewChapterMap(mangaId, boundaries, controller.signal))
         : await api.previewChapterMapRemoval(mangaId, controller.signal);
       if (current === version.current) setPreview({ kind, result, boundaries, lastChapter: end });
     } catch (caught) {
@@ -132,7 +132,7 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
     setError(null);
     try {
       const result = preview.kind === "save"
-        ? await api.saveChapterMap(mangaId, preview.boundaries, preview.result.confirmation_snapshot, controller.signal, ...(preview.lastChapter ? [preview.lastChapter] as const : []))
+        ? (preview.lastChapter ? await api.saveChapterMap(mangaId, preview.boundaries, preview.result.confirmation_snapshot, controller.signal, preview.lastChapter) : await api.saveChapterMap(mangaId, preview.boundaries, preview.result.confirmation_snapshot, controller.signal))
         : await api.removeChapterMap(mangaId, preview.result.confirmation_snapshot, controller.signal);
       if (current !== version.current) return;
       const persisted = await api.chapterMap(mangaId, controller.signal);
@@ -142,7 +142,8 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
         actual.length === expected.length && actual.every((row, index) =>
           decimal(row.volume) === expected[index].volume &&
           decimal(row.first_chapter) === expected[index].first_chapter);
-      if (!matches(result.boundaries) || !matches(persisted.boundaries)) {
+      const endMatches = !preview.lastChapter || decimal(persisted.saved_last_chapter ?? "") === preview.lastChapter;
+      if (!matches(result.boundaries) || !matches(persisted.boundaries) || !endMatches) {
         setPreview(null);
         setError(t("The saved book boundaries could not be verified. Your draft has been kept. Preview and save again."));
         return;
@@ -179,7 +180,7 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
       {warnings.map((warning) => <p key={warning} className="banner banner-warn">{warning}</p>)}
       {!preview ? <>
         <label>{t("Last chapter (optional override)")}
-          <input className="input" type="number" min="0" step="any" value={lastChapter} onChange={(event) => { edit(rows); setLastChapter(event.target.value); }} placeholder={saved.last_known_chapter ?? ""} />
+          <input className="input" type="number" min="0" step="any" value={lastChapter} onChange={(event) => { edit(rows); setLastChapter(event.target.value); }} placeholder={saved.saved_last_chapter ?? saved.last_known_chapter ?? ""} />
         </label>
         <p className="muted small">{t("Enter the verified final chapter if the catalogue is incomplete. Leave blank to keep the saved or known final chapter.")}</p>
         <p><StatusPill kind={fromSuggestions ? "warn" : saved.boundaries.length ? "info" : "muted"}>{fromSuggestions ? t("Catalogue suggestions — not verified") : saved.boundaries.length ? t("Operator boundaries") : t("No book boundaries yet")}</StatusPill></p>
