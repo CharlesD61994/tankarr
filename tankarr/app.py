@@ -4146,7 +4146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def automatic_search_book(
         manga_id: str, volume: str, manga: dict, response: dict, *, chapters_only: bool = False
     ):
-        """Search a book, or only its selected missing chapters on explicit request."""
+        """Search a book, or all its missing chapters on explicit request."""
         chapters_only = chapters_only or database.chapter_search_only
         number = canonical_number(volume)
         units = load_series_units(database, manga_id)
@@ -4209,10 +4209,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         missing = [
             slot for slot in slots
             if slot.get("missing") and not slot.get("ignored") and not slot.get("queue_status")
-            and (not chapters_only or slot.get("monitored"))
         ]
         if chapters_only and not missing and not active_chapters:
-            return {**response, "state": "not_monitored", "message": f"No selected missing chapters in Book {volume}."}
+            return {**response, "state": "not_monitored", "message": f"No eligible missing chapters in Book {volume}."}
         ids = list(dict.fromkeys(
             str(row["id"])
             for slot in missing
@@ -4221,7 +4220,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ))
         reasons: dict[str, list[str]] = {}
         jobs = await service.create_missing_download_jobs(
-            manga_id, ids, explicit_chapter=True, explain=reasons
+            manga_id, ids, explicit_chapter=True, explain=reasons,
+            include_unmonitored=chapters_only,
         ) if ids else []
         queued = 0
         for job in jobs:
