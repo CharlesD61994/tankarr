@@ -20,6 +20,7 @@ from tankarr.chapter_map import (
     edition_entries,
     effective_entries,
     entries_from_boundaries,
+    entries_from_exact_books,
 )
 from tankarr.chapter_mapping import (
     build_chapter_index,
@@ -49,7 +50,7 @@ def boundaries_of(entries: list[MapEntry]) -> list[dict[str, str]]:
             if (label := canonical_label(value)) is not None
         ]
         if volume is not None and chapters:
-            first[volume] = min(first.get(volume, min(chapters)), *chapters)
+            first[volume] = chapters[0] if entry.source == "operator" else min(first.get(volume, min(chapters)), *chapters)
     return [
         {"volume": volume, "first_chapter": format(number, "f")}
         for volume, number in sorted(first.items(), key=lambda item: Decimal(item[0]))
@@ -93,6 +94,7 @@ class OperatorChapterMap:
             )
             is not None
         }
+        observed_labels = set(known)
         known.update(
             label
             for entry in entries
@@ -150,7 +152,24 @@ class OperatorChapterMap:
             )
             if (label := canonical_label(value)) is not None
         )
+        catalogue_count = metadata.get("chapter_count")
+        source_last = max(observed_labels, key=Decimal, default=None)
+        count_label = canonical_label(catalogue_count)
+        suspect_count = bool(
+            count_label and source_last and Decimal(source_last) >= 10
+            and Decimal(count_label) > Decimal(source_last) * Decimal("1.20")
+        )
         return {
+            "diagnostics": {
+                "catalogue_count": catalogue_count,
+                "catalogue_count_source": (metadata.get("provenance") or {}).get("chapter_count"),
+                "provider_last_chapter": manga.get("last_chapter"),
+                "observed_last_chapter": source_last,
+                "observed_distinct_chapters": len(observed_labels),
+                "suspect_count": suspect_count,
+                "manual_count": manga.get("expected_count_override")
+                    if manga.get("expected_count_unit_override") == "chapter" else None,
+            },
             "manga": manga,
             "releases": releases,
             "numbering_releases": numbering_releases,
@@ -213,13 +232,16 @@ class OperatorChapterMap:
     def _warnings(inputs: dict[str, Any], operator: list[MapEntry]) -> list[str]:
         labels = [Decimal(label) for entry in operator for label in entry.chapters]
         known = [Decimal(label) for label in inputs["known"]]
-        if not labels:
-            return []
-        if not known:
-            return [
-                "The current sources no longer provide canonical chapter numbers. Saved book boundaries have been kept."
-            ]
+        diagnostics = inputs["diagnostics"]
         warnings = []
+        if diagnostics["suspect_count"]:
+            warnings.append(
+                f"Catalogue reports {diagnostics['catalogue_count']} chapters, but mapped source releases end at {diagnostics['observed_last_chapter']}. The source may be incomplete or the catalogue count may be wrong. Verify the final chapter instead of treating the count as a chapter number."
+            )
+        if not labels:
+            return warnings
+        if not known:
+            return [*warnings, "The current sources no longer provide canonical chapter numbers. Saved book boundaries have been kept."]
         if min(labels) < min(known) or max(labels) > max(known):
             warnings.append(
                 "Some saved book boundaries are outside the current known chapter range. Review them; they have not been shifted."
@@ -233,7 +255,25 @@ class OperatorChapterMap:
     def _response(self, inputs: dict[str, Any]) -> dict[str, Any]:
         operator = [entry for entry in inputs["entries"] if entry.source == "operator"]
         catalogue = [entry for entry in inputs["entries"] if entry.source != "operator"]
+        books = [
+            {"volume": entry.volumes[0], "chapters": list(entry.chapters)}
+            for entry in sorted(operator, key=lambda entry: Decimal(entry.volumes[0]))
+        ]
+        exact_required = False
+        if books:
+            try:
+                rebuilt = entries_from_boundaries(
+                    boundaries_of(operator),
+                    last_chapter=max((label for book in books for label in book["chapters"]), key=Decimal),
+                    known_chapters=[label for book in books for label in book["chapters"]],
+                )
+                exact_required = {(e.volumes, e.chapters) for e in rebuilt} != {(e.volumes, e.chapters) for e in operator}
+            except ValueError:
+                exact_required = True
         return {
+            "books": books,
+            "requires_exact_map": exact_required,
+            "diagnostics": inputs["diagnostics"],
             "boundaries": boundaries_of(operator),
             "saved_last_chapter": max(
                 (label for entry in operator for label in entry.chapters),
@@ -255,11 +295,16 @@ class OperatorChapterMap:
         boundaries: list[dict[str, str]] | None,
         mode: str = "merge",
         last_chapter: str | None = None,
+        books: list[dict[str, Any]] | None = None,
     ) -> tuple[dict[str, Any], list[MapEntry]]:
         saved = [entry for entry in inputs["entries"] if entry.source == "operator"]
         old_rows = {row["volume"]: row for row in boundaries_of(saved)}
         operator = []
-        if boundaries is not None:
+        if books is not None:
+            operator = entries_from_exact_books(books)
+        elif boundaries is not None:
+            if inputs["diagnostics"]["suspect_count"] and last_chapter is None and not saved:
+                raise ValueError("Catalogue count conflicts with source numbering. Enter the verified last chapter or import an exact book map.")
             explicit_end = canonical_label(last_chapter) if last_chapter is not None else None
             if last_chapter is not None and explicit_end is None:
                 raise ValueError("Invalid final chapter")
@@ -374,7 +419,7 @@ class OperatorChapterMap:
         signed = json.dumps(
             {
                 "revision": response["revision"],
-                "action": "delete" if boundaries is None else mode,
+                "action": "exact" if books is not None else "delete" if boundaries is None else mode,
                 "operator": [asdict(entry) for entry in operator],
             },
             sort_keys=True,
@@ -391,10 +436,11 @@ class OperatorChapterMap:
         boundaries: list[dict[str, str]] | None,
         mode: str = "merge",
         last_chapter: str | None = None,
+        books: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         with self.database.read_snapshot():
             return self._preview(
-                self._inputs(manga_id), boundaries, mode, last_chapter
+                self._inputs(manga_id), boundaries, mode, last_chapter, books
             )[0]
 
     def commit(
@@ -404,10 +450,11 @@ class OperatorChapterMap:
         confirmation: str | None,
         mode: str = "merge",
         last_chapter: str | None = None,
+        books: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         with self.database.write_snapshot():
             response, entries = self._preview(
-                self._inputs(manga_id), boundaries, mode, last_chapter
+                self._inputs(manga_id), boundaries, mode, last_chapter, books
             )
             if confirmation is None or not hmac.compare_digest(
                 confirmation, response["confirmation_snapshot"]
@@ -449,6 +496,26 @@ def register_chapter_map_routes(
         except KeyError as exc:
             raise HTTPException(404, "Series not found") from exc
 
+    @app.get("/api/manga/{manga_id}/chapter-map/source-chapters")
+    async def export_source_chapters(manga_id: str):
+        def export():
+            with database.read_snapshot():
+                data = editor._inputs(manga_id)
+                fields = ("id", "provider", "source_name", "source_key", "title",
+                          "source_chapter", "canonical_chapter", "chapter", "volume",
+                          "language", "numbering_status", "release_unit")
+                return {
+                    "title": data["manga"]["title"],
+                    "diagnostics": data["diagnostics"],
+                    "books": editor._response(data)["books"],
+                    "releases": [{key: row.get(key) for key in fields}
+                                 for row in data["numbering_releases"]],
+                }
+        try:
+            return JSONResponse(await asyncio.to_thread(export), headers={"Cache-Control": "no-store"})
+        except KeyError as exc:
+            raise HTTPException(404, "Series not found") from exc
+
     async def change(
         manga_id: str,
         boundaries,
@@ -456,11 +523,12 @@ def register_chapter_map_routes(
         confirmation: str | None,
         mode: str = "merge",
         last_chapter: str | None = None,
+        books: list[dict[str, Any]] | None = None,
     ):
         try:
             if dry_run:
                 return await asyncio.to_thread(
-                    editor.preview, manga_id, boundaries, mode, last_chapter
+                    editor.preview, manga_id, boundaries, mode, last_chapter, books
                 )
             async with service._mutation_lock:
                 service.assert_mutations_allowed(db_only=True)
@@ -471,6 +539,7 @@ def register_chapter_map_routes(
                     confirmation,
                     mode,
                     last_chapter,
+                    books,
                 )
         except KeyError as exc:
             raise HTTPException(404, "Series not found") from exc
@@ -490,13 +559,16 @@ def register_chapter_map_routes(
             default=None, min_length=64, max_length=64, pattern="^[0-9a-f]{64}$"
         ),
     ):
+        if (request.boundaries is None) == (request.books is None):
+            raise HTTPException(422, "Provide boundaries or books, not both")
         return await change(
             manga_id,
-            [row.model_dump() for row in request.boundaries],
+            [row.model_dump() for row in request.boundaries] if request.boundaries is not None else None,
             dry_run,
             confirmation_snapshot,
             request.mode,
             request.last_chapter,
+            [book.model_dump() for book in request.books] if request.books is not None else None,
         )
 
     @app.put("/api/manga/{manga_id}/chapter-map/ocr")
