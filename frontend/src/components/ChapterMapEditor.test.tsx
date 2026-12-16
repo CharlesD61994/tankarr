@@ -160,6 +160,7 @@ describe("confirmed map mutations", () => {
     expect(api.removeChapterMap).not.toHaveBeenCalled();
     expect(screen.getByText(/return to an even estimate; catalogue suggestions remain unconfirmed/)).toBeTruthy();
     expect(screen.getByText("No operator book assignments remain in this preview.")).toBeTruthy();
+    vi.mocked(api.chapterMap).mockResolvedValue({ ...state, boundaries: [] });
     fireEvent.click(confirm);
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
     expect(api.removeChapterMap).toHaveBeenCalledWith("series-one", "remove-snapshot", expect.any(AbortSignal));
@@ -201,4 +202,42 @@ it("imports JSON only into a draft and still requires preview", async () => {
   expect(api.saveChapterMap).not.toHaveBeenCalled();
   await previewChanges();
   expect(api.previewChapterMap).toHaveBeenCalledWith("series-one", [{ volume: "1", first_chapter: "1" }, { volume: "2", first_chapter: "6" }], expect.any(AbortSignal));
+});
+
+it("keeps an imported draft when a successful write cannot be read back", async () => {
+  const saved = vi.fn();
+  const rendered = editor(saved);
+  await loaded();
+  const imported = [{ volume: "1", first_chapter: "1" }, { volume: "2", first_chapter: "6" }];
+  const file = new File([], "boundaries.json", { type: "application/json" });
+  Object.defineProperty(file, "text", { value: async () => JSON.stringify({ boundaries: imported }) });
+  fireEvent.change(rendered.container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  await waitFor(() => expect((screen.getByRole("textbox", { name: "First chapter in row 2" }) as HTMLInputElement).value).toBe("6"));
+  vi.mocked(api.saveChapterMap).mockResolvedValueOnce({ ...preview, boundaries: imported });
+  fireEvent.click(await previewChanges());
+  expect((await screen.findByRole("alert")).textContent).toContain("could not be verified");
+  expect(saved).not.toHaveBeenCalled();
+  expect((screen.getByRole("textbox", { name: "First chapter in row 2" }) as HTMLInputElement).value).toBe("6");
+});
+
+it("reads back an imported map and restores it when the editor is reopened", async () => {
+  const saved = vi.fn();
+  const rendered = editor(saved);
+  await loaded();
+  const imported = [{ volume: "1", first_chapter: "1" }, { volume: "2", first_chapter: "6" }];
+  const file = new File([], "boundaries.json", { type: "application/json" });
+  Object.defineProperty(file, "text", { value: async () => JSON.stringify({ boundaries: imported, last_chapter: "10" }) });
+  fireEvent.change(rendered.container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  await waitFor(() => expect((screen.getByRole("textbox", { name: "First chapter in row 2" }) as HTMLInputElement).value).toBe("6"));
+  vi.mocked(api.saveChapterMap).mockImplementationOnce(async () => {
+    vi.mocked(api.chapterMap).mockResolvedValue({ ...state, boundaries: imported });
+    return { ...preview, boundaries: imported };
+  });
+  fireEvent.click(await previewChanges());
+  await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+  expect(api.saveChapterMap).toHaveBeenCalledWith("series-one", imported, "preview-snapshot", expect.any(AbortSignal), "10");
+  rendered.unmount();
+  editor();
+  await loaded();
+  expect((screen.getByRole("textbox", { name: "First chapter in row 2" }) as HTMLInputElement).value).toBe("6");
 });
