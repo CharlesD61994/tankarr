@@ -1032,6 +1032,7 @@ def apply_series_form(
             for book in books
             if book.get("expected")
             or book.get("owned")
+            or (running_mapped_books and _whole(book.get("volume")) in mapped_books)
             or int(book.get("downloaded_chapter_count") or 0) > 0
         ]
         # Reject legacy catalogue shapes that repeat book numbers as
