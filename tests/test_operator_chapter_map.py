@@ -393,3 +393,20 @@ def test_explicit_ordered_signed_book_map(mapped_series):
     exported = client.get(URL + "/source-chapters").json()
     assert exported["books"] == books
     assert exported["releases"]
+
+
+
+def test_catalogue_count_does_not_silently_extend_new_map(mapped_series):
+    database, _service, client = mapped_series
+    database.upsert_chapters("manga-1", [chapter(f"ch-{n}", str(n)) for n in range(5, 11)])
+    database.save_series_metadata(
+        "manga-1", {"chapter_count": 174, "provenance": {"chapter_count": "test catalogue"}},
+        artwork_path=None, artwork_sha256=None, artwork_media_type=None, source_status=[],
+    )
+    diagnostics = client.get(URL).json()["diagnostics"]
+    assert diagnostics["catalogue_count"] == 174
+    assert diagnostics["observed_last_chapter"] == "10"
+    assert diagnostics["suspect_count"] is True
+    assert client.put(URL, params={"dry_run": "true"}, json=BOUNDARIES).status_code == 422
+    result = save(client, {**BOUNDARIES, "last_chapter": "10"})
+    assert result["saved_last_chapter"] == "10"
