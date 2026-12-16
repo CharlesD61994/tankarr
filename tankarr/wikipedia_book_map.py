@@ -405,7 +405,10 @@ def resolve_duplicate_labels(result, releases):
     resolved = []
     for label in list(result["duplicates"]):
         conflicts = [entry for entry in details if entry["label"] == label]
-        if len(conflicts) < 2:
+        occurrences = sum(values.count(label) for values in books.values())
+        if len(conflicts) < 2 or len(conflicts) != occurrences:
+            # A cross-page collision may not have title evidence for every
+            # occurrence. Do not resolve only a subset of the duplicates.
             continue
         reserved = {value for values in books.values() for value in values if value != label}
         proposed = []
@@ -565,6 +568,7 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
         discovered = set()
         families = {}
         pending_parts = {}
+        failed_parts = {}
         for index, (lang, article) in enumerate(candidates):
             key = (lang, _title_key(article))
             if key in visited:
@@ -639,6 +643,8 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
                 except (httpx.HTTPError, ValueError):
                     pass
             pending = pending_parts.get(family, set())
+            if _title_key(article) in pending and not result["books"]:
+                failed_parts.setdefault(family, set()).add(article)
             pending.discard(_title_key(article))
             parsed_title = str(parsed.get("title") or article)
             if result["books"]:
@@ -667,6 +673,8 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
             ]
             if len(sources) > 1:
                 result["warnings"].append("Combined Wikipedia articles: " + " | ".join(sources))
+            if failed_parts.get(family):
+                result["warnings"].append("Could not extract all subarticles: " + " | ".join(sorted(failed_parts[family])))
             if result.get("inferred_prologues"):
                 ordinals = set()
                 for release in releases or ():
@@ -690,7 +698,7 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
                 result["warnings"].append("Repeated printed numbers matched to distinct existing source chapter labels by title. Review the matches.")
             if result["duplicates"]:
                 result["warnings"].append("Conflicting duplicate labels: " + ", ".join(result["duplicates"][:30]) + ". These are not necessarily duplicate stories; review their titles and export source chapters to identify each one.")
-            result["can_import"] = not pending and not result["missing_volumes"] and not result["duplicates"] and (not expected_books or count == expected_books)
+            result["can_import"] = not pending and not failed_parts.get(family) and not result["missing_volumes"] and not result["duplicates"] and (not expected_books or count == expected_books)
             if not expected_books:
                 result["warnings"].append("No independent edition book count is available; verify that the list is complete.")
             if best is None or count > len(best["books"]):
