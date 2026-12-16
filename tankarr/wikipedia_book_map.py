@@ -6,6 +6,7 @@ source numbering correction, and never writes to the library.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from html.parser import HTMLParser
 from urllib.parse import quote
 
@@ -122,6 +123,7 @@ def parse_volume_lists(html, series_title):
     unresolved = []
     current = None
     consumed = False
+    chapter_count = 0
     for row in parser.rows:
         cells = [_text(cell) for cell in row["cells"]]
         items = [_text(item) for item in row["items"] if _text(item)]
@@ -144,13 +146,16 @@ def parse_volume_lists(html, series_title):
         for item in items:
             labels = chapter_labels(item, series_title)
             if labels:
+                chapter_count += len(labels)
+                if chapter_count > MAX_CHAPTERS:
+                    raise ValueError("Wikipedia map exceeds chapter limit")
                 books[current].extend(labels)
             else:
                 unresolved.append({"volume": current, "description": item[:250]})
     volumes = [{"volume": v, "chapters": labels} for v, labels in books.items() if labels]
     missing = [v for v, labels in books.items() if not labels]
     labels = [label for book in volumes for label in book["chapters"]]
-    duplicates = sorted({label for label in labels if labels.count(label) > 1})
+    duplicates = sorted(label for label, count in Counter(labels).items() if count > 1)
     if len(labels) > MAX_CHAPTERS:
         raise ValueError("Wikipedia map exceeds chapter limit")
     if volumes:
@@ -223,6 +228,8 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
             if result["duplicates"]:
                 result["warnings"].append("Conflicting duplicate labels: " + ", ".join(result["duplicates"][:30]))
             result["can_import"] = not result["missing_volumes"] and not result["duplicates"] and (not expected_books or count == expected_books)
+            if not expected_books:
+                result["warnings"].append("No independent edition book count is available; verify that the list is complete.")
             if best is None or count > len(best["books"]):
                 best = result
             if result["can_import"]:
