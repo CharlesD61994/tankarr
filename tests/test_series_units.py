@@ -904,3 +904,33 @@ def test_printed_edition_with_platform_link_agrees_with_wanted_and_acquisition(
     assert database.preferred_download_candidates("series") == []
     assert service.list_wanted() == []
     database.close()
+
+
+def test_confirmed_opening_run_appears_before_regular_chapters_in_series_view():
+    from tankarr.numbering_reconciliation import reconcile_numbering
+    from tankarr.source_numbering import prologue_ordinal
+
+    assert prologue_ordinal("Prologue 16", "16") == 16
+    assert prologue_ordinal("Chapter 0A", None) == 1
+    assert prologue_ordinal("Opening", "0P") == 16
+    assert prologue_ordinal("Chapter 205.5", "205.5") is None
+    ordinary = [chapter(n, downloaded=False, volume=None) for n in range(1, 7)]
+    preludes = [
+        chapter(None, identifier=f"p{n}", downloaded=False, volume=None,
+                source_chapter=str(n), canonical_chapter=None, title=f"Prologue {n}",
+                numbering_status="unmapped", numbering_method="special_title")
+        for n in range(1, 17)
+    ]
+    releases = ordinary + preludes
+    decisions = reconcile_numbering(releases)
+    mapped = [
+        {**row, **decisions[row["id"]], "chapter": decisions[row["id"]]["canonical_chapter"]}
+        for row in releases
+    ]
+    units = build_series_units(
+        manga(status="continuing", series_unit_override="chapters", preferred_language="en"),
+        {"status": "continuing"}, mapped, [],
+    )
+    labels = [row["chapter"] for row in units["unassigned_chapters"]]
+    assert labels == [f"prologue:{n}" for n in range(1, 17)] + [str(n) for n in range(1, 7)]
+    assert all(row["missing"] for row in units["unassigned_chapters"])
