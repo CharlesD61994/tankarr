@@ -104,7 +104,7 @@ def chapter_labels(text, series_title):
     bare = re.match(r"^(\d{3,5})\s+\S", text)
     if prefixed or bare:
         return [canonical_label((prefixed or bare).group(1))]
-    prefix = rf"(?:{re.escape(series_title)}|chapters?|chapitres?|episodes?|épisodes?)\s*"
+    prefix = rf"(?:{re.escape(series_title)}|chapters?|chapitres?|ch\.?|chap\.?|episodes?|épisodes?)\s*"
     # A range is accepted only with a clear separator before the chapter
     # title. Numbers inside a title are never treated as chapter labels.
     match = re.match(
@@ -471,6 +471,68 @@ async def _resolve_article(client, lang, article):
     return article
 
 
+_PART_SUFFIX = re.compile(
+    r"\s*\((?:part(?:ie)?\s+[ivxlcdm\d]+(?:\s*,\s*volumes?\s+\d+\s*[-–—]\s*\d+)?"
+    r"|\d+(?:re|e|ème|ère)?\s+partie|(?:volumes?|tomes?)\s+\d+\s*[-–—]\s*\d+)\)$",
+    re.I,
+)
+
+
+def _article_family(article):
+    return _title_key(_PART_SUFFIX.sub("", article))
+
+
+async def _discover_parts(client, lang, article):
+    """Find numbered/part subarticles of the same list, never other editions."""
+    root = _PART_SUFFIX.sub("", article)
+    payload = json.loads(await _bounded_get(
+        client, f"https://{lang}.wikipedia.org/w/api.php",
+        {"action": "query", "list": "search", "srsearch": f'intitle:"{root}"',
+         "srnamespace": "0", "srlimit": "20", "srprop": "",
+         "format": "json", "formatversion": "2"},
+    ))
+    return list(dict.fromkeys(
+        hit["title"] for hit in payload.get("query", {}).get("search", [])
+        if isinstance(hit.get("title"), str)
+        and _PART_SUFFIX.search(hit["title"])
+        and _article_family(hit["title"]) == _article_family(root)
+    ))[:8]
+
+
+def _merge_article_parts(parts):
+    """Merge only disjoint or identical volume maps from one article family."""
+    books = {}
+    unresolved = []
+    missing = set()
+    duplicate_entries = []
+    prologues = []
+    count = 0
+    for result in parts:
+        for book in result["books"]:
+            volume = book["volume"]
+            if volume in books and books[volume] != book["chapters"]:
+                raise ValueError(f"Conflicting book {volume} across Wikipedia parts")
+            books[volume] = book["chapters"]
+        missing.update(result.get("missing_volumes", []))
+        unresolved.extend(result.get("unresolved", []))
+        count += result.get("unresolved_count", 0)
+        duplicate_entries.extend(result.get("duplicate_entries", []))
+        prologues.extend(result.get("inferred_prologues", []))
+    labels = Counter(label for chapters in books.values() for label in chapters)
+    if sum(labels.values()) > MAX_CHAPTERS:
+        raise ValueError("Wikipedia map exceeds chapter limit")
+    duplicates = sorted(label for label, n in labels.items() if n > 1)
+    missing.update(str(n) for n in range(1, max(map(int, books), default=0) + 1))
+    return {
+        "books": [{"volume": v, "chapters": books[v]} for v in sorted(books, key=int)],
+        "missing_volumes": sorted(missing - books.keys(), key=int),
+        "unresolved": unresolved[:200], "unresolved_count": count,
+        "duplicates": duplicates,
+        "duplicate_entries": list({(e["volume"], e["position"], e["label"]): e for e in duplicate_entries if e["label"] in duplicates}.values()),
+        "inferred_prologues": list({(e["volume"], e["label"]): e for e in prologues}.values()),
+    }
+
+
 async def find_wikipedia_book_map(title, expected_books=None, page=None, language=None, releases=None):
     # Known hosts only, no arbitrary URL fetches or redirects to third parties.
     title = str(title).strip()[:180]
@@ -500,7 +562,10 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
         headers={"User-Agent": "Tankarr/1.0 (manga book-map lookup; https://github.com/CharlesD61994/tankarr)"},
     ) as client:
         visited = set()
-        for lang, article in candidates:
+        discovered = set()
+        families = {}
+        pending_parts = {}
+        for index, (lang, article) in enumerate(candidates):
             key = (lang, _title_key(article))
             if key in visited:
                 continue
@@ -561,10 +626,35 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
                     attempts.append(f"{lang}: {article} (HTML page): {type(exc).__name__}")
             if resolved:
                 visited.add(key)
-            if not result["books"]:
-                continue
-            result = resolve_duplicate_labels(result, releases)
+            family = (lang, _article_family(article))
+            if not page and family not in discovered and (not result["books"] or (expected_books and len(result["books"]) < expected_books) or result.get("missing_volumes")):
+                discovered.add(family)
+                try:
+                    parts = await _discover_parts(client, lang, article)
+                    fresh = [(lang, part) for part in parts if (lang, _title_key(part)) not in visited and _title_key(part) != _title_key(article)]
+                    if fresh:
+                        candidates[index + 1:index + 1] = fresh
+                        pending_parts[family] = {_title_key(part) for _, part in fresh}
+                        attempts.append(f"{lang}: found {len(fresh)} chapter-list subarticles")
+                except (httpx.HTTPError, ValueError):
+                    pass
+            pending = pending_parts.get(family, set())
+            pending.discard(_title_key(article))
             parsed_title = str(parsed.get("title") or article)
+            if result["books"]:
+                families.setdefault(family, {})[parsed_title] = result
+            if not families.get(family):
+                continue
+            sources = families[family]
+            if len(sources) > 1:
+                try:
+                    result = _merge_article_parts(sources.values())
+                except ValueError as exc:
+                    attempts.append(f"{lang}: {exc}")
+                    continue
+            elif not result["books"]:
+                result = next(iter(sources.values()))
+            result = resolve_duplicate_labels(result, releases)
             result.update(
                 source="Wikipedia", language=lang, article=parsed_title,
                 url=f"https://{lang}.wikipedia.org/wiki/{quote(parsed_title.replace(' ', '_'), safe='')}",
@@ -575,6 +665,8 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
             result["warnings"] = [
                 "Community catalogue, not publisher verification. Check your English edition and chapter labels before confirming."
             ]
+            if len(sources) > 1:
+                result["warnings"].append("Combined Wikipedia articles: " + " | ".join(sources))
             if result.get("inferred_prologues"):
                 ordinals = set()
                 for release in releases or ():
@@ -598,7 +690,7 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
                 result["warnings"].append("Repeated printed numbers matched to distinct existing source chapter labels by title. Review the matches.")
             if result["duplicates"]:
                 result["warnings"].append("Conflicting duplicate labels: " + ", ".join(result["duplicates"][:30]) + ". These are not necessarily duplicate stories; review their titles and export source chapters to identify each one.")
-            result["can_import"] = not result["missing_volumes"] and not result["duplicates"] and (not expected_books or count == expected_books)
+            result["can_import"] = not pending and not result["missing_volumes"] and not result["duplicates"] and (not expected_books or count == expected_books)
             if not expected_books:
                 result["warnings"].append("No independent edition book count is available; verify that the list is complete.")
             if best is None or count > len(best["books"]):
