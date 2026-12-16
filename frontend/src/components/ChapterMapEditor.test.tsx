@@ -241,3 +241,27 @@ it("reads back an imported map and restores it when the editor is reopened", asy
   await loaded();
   expect((screen.getByRole("textbox", { name: "First chapter in row 2" }) as HTMLInputElement).value).toBe("6");
 });
+
+
+it("imports an ordered exact book map and reloads it without converting negative labels into ranges", async () => {
+  const books = [{ volume: "1", chapters: ["-108", "-107", "3"] }];
+  const exactPreview = { ...preview, boundaries: [{ volume: "1", first_chapter: "-108" }], books };
+  vi.spyOn(api, "previewExactBookMap").mockResolvedValue(exactPreview);
+  vi.spyOn(api, "saveExactBookMap").mockImplementation(async () => {
+    vi.mocked(api.chapterMap).mockResolvedValue({ ...state, boundaries: exactPreview.boundaries, books, requires_exact_map: true });
+    return exactPreview;
+  });
+  const saved = vi.fn();
+  const view = editor(saved);
+  await loaded();
+  const file = new File([], "exact.json", { type: "application/json" });
+  Object.defineProperty(file, "text", { value: async () => JSON.stringify({ books }) });
+  fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  await screen.findByRole("textbox", { name: "Exact book map JSON" });
+  fireEvent.click(await previewChanges());
+  await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+  expect(api.saveExactBookMap).toHaveBeenCalledWith("series-one", books, "preview-snapshot", expect.any(AbortSignal));
+  view.unmount();
+  editor();
+  expect((await screen.findByRole("textbox", { name: "Exact book map JSON" }) as HTMLTextAreaElement).value).toContain("-108");
+});
