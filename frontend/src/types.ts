@@ -474,6 +474,21 @@ export type ChapterIndex = {
 export type ChapterMapBoundary = { volume: string; first_chapter: string };
 
 export type ExactBookMap = { volume: string; chapters: string[] };
+export type WikipediaBookMap = {
+  books: ExactBookMap[];
+  missing_volumes: string[];
+  unresolved: { volume: string; description: string }[];
+  unresolved_count: number;
+  duplicates: string[];
+  source: string;
+  language: string;
+  article: string;
+  url: string;
+  revision?: number;
+  expected_books?: number | null;
+  warnings: string[];
+  can_import: boolean;
+};
 export type ChapterMapDiagnostics = { catalogue_count?: number | string | null; catalogue_count_source?: string | null; provider_last_chapter?: number | string | null; observed_last_chapter?: string | null; observed_distinct_chapters: number; suspect_count: boolean; manual_count?: number | null };
 export type ChapterMapState = {
   books?: ExactBookMap[];
