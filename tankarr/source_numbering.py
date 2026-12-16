@@ -19,6 +19,8 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from typing import Any
 
+from tankarr.chapter_map import prologue_index
+
 LOCK_MARKERS = ("\U0001f512", "\U0001f510", "\U0001f50f")
 _TITLE_NUMBER = re.compile(r"^\s*(?:[^\w\s]\s*)*(\d{1,4}(?:\.\d{1,2})?)\s*[.)]\s+\S")
 # "Chapter 45", "Ch. 45", "Chapter-151: Episode 148", "Ep. 45 - Title": the
@@ -282,6 +284,19 @@ def numbered_prologue(value: object) -> int | None:
     """A separately numbered prelude, not an ordinary chapter with this title."""
     match = re.match(r"^\s*prologue\s+(\d{1,4})\b", str(value or ""), re.I)
     return int(match.group(1)) if match else None
+
+
+def prologue_ordinal(title: object, source_label: object = None) -> int | None:
+    """Explicit prologue number; never reinterpret numeric/decimal chapters."""
+    ordinal = numbered_prologue(title)
+    if ordinal is not None:
+        return ordinal
+    alias = re.match(r"^\s*(?:chapter\s+)?0([a-z])\b", str(title or ""), re.I)
+    if alias is None:
+        alias = re.fullmatch(r"0([a-z])", str(source_label or "").strip(), re.I)
+    if alias:
+        return ord(alias.group(1).lower()) - ord("a") + 1
+    return prologue_index(source_label)
 
 
 def is_special_title(value: object) -> bool:
