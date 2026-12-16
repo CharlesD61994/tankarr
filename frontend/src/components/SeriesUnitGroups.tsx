@@ -205,7 +205,20 @@ export default function SeriesUnitGroups({ data, onSetBoundaries, ongoing = fals
   }, [data.books, filter, order]);
   const allChapters = useMemo(() => {
     const merged = [...data.books.flatMap((book) => book.chapters), ...data.unassigned_chapters];
-    return merged.filter((chapter) => matchesChapter(chapter, filter === "problems" ? "missing" : filter));
+    const visible = merged.filter((chapter) => matchesChapter(chapter, filter === "problems" ? "missing" : filter));
+    // Book-assigned chapters are merged before unassigned chapters. Restore
+    // the opening run even when it has not been assigned to books yet.
+    // Keep the remaining book reading order (including signed and decimal
+    // chapters) unchanged rather than globally sorting by chapter number.
+    const prologues: { ordinal: number; chapter: SeriesUnitChapter }[] = [];
+    const rest: SeriesUnitChapter[] = [];
+    for (const chapter of visible) {
+      const match = /^prologue:([1-9]\d*)$/i.exec(chapter.chapter ?? "");
+      if (match) prologues.push({ ordinal: Number(match[1]), chapter });
+      else rest.push(chapter);
+    }
+    prologues.sort((a, b) => a.ordinal - b.ordinal);
+    return [...prologues.map((item) => item.chapter), ...rest];
   }, [data.books, data.unassigned_chapters, filter]);
   const unassigned = useMemo(() => data.unassigned_chapters.filter((chapter) => matchesChapter(chapter, filter === "problems" ? "missing" : filter)), [data.unassigned_chapters, filter]);
 
