@@ -204,10 +204,16 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
     {!saved && busy === "load" ? <Spinner /> : null}
     {!saved && error ? <button type="button" className="btn" onClick={() => void load()}>{t("Retry loading boundaries")}</button> : null}
     {saved ? <>
-      {!preview ? saved.last_known_chapter !== null ? <p>{t("Last known canonical chapter:")} <strong>{saved.last_known_chapter}</strong></p> : <p className="banner banner-warn">{t("The last canonical chapter is not known. Enter the verified final chapter to confirm a complete map.")}</p> : null}
+      {!preview ? saved.last_known_chapter !== null ? <p>{t("Default map endpoint (not verified):")} <strong>{saved.last_known_chapter}</strong></p> : <p className="banner banner-warn">{t("The last canonical chapter is not known. Enter the verified final chapter to confirm a complete map.")}</p> : null}
       {warnings.map((warning) => <p key={warning} className="banner banner-warn">{warning}</p>)}
       {!preview ? <>
-        {saved.diagnostics ? <section className="banner banner-info"><p>{t("Catalogue chapter count")}: {saved.diagnostics.catalogue_count ?? "—"} ({saved.diagnostics.catalogue_count_source ?? "unknown source"})</p><p>{t("Observed source endpoint")}: {saved.diagnostics.observed_last_chapter ?? "—"} · {saved.diagnostics.observed_distinct_chapters} {t("distinct mapped labels")}</p><p>{t("Provider endpoint")}: {saved.diagnostics.provider_last_chapter ?? "—"}</p></section> : null}
+        {saved.diagnostics ? <section className="banner banner-info" style={{ display: "block", overflowWrap: "anywhere", minWidth: 0 }}>
+          <div><strong>{t("Catalogue chapter count")}: {saved.diagnostics.catalogue_count ?? "—"}</strong></div>
+          <div className="small">{saved.diagnostics.catalogue_count_source ?? t("Unknown source")}</div>
+          <div style={{ marginTop: "0.65rem" }}>{t("Observed source endpoint")}: <strong>{saved.diagnostics.observed_last_chapter ?? "—"}</strong></div>
+          <div>{t("Distinct mapped chapter labels")}: {saved.diagnostics.observed_distinct_chapters}</div>
+          <div style={{ marginTop: "0.65rem" }}>{t("Provider endpoint")}: {saved.diagnostics.provider_last_chapter ?? "—"}</div>
+        </section> : null}
         {exactDraft !== null ? <><p>{t("Exact book map — explicit chapter order")}</p><textarea className="input" rows={12} aria-label="Exact book map JSON" value={exactDraft} onChange={event => { edit(rows); setExactDraft(event.target.value); }} /></> : <>
         <label>{t("Last chapter (optional override)")}
           <input className="input" type="number" min="0" step="any" value={lastChapter} onChange={(event) => { edit(rows); setLastChapter(event.target.value); }} placeholder={saved.saved_last_chapter ?? saved.last_known_chapter ?? ""} />
@@ -247,6 +253,9 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
                 const endValue = parsed && typeof parsed === "object" && "last_chapter" in parsed ? parsed.last_chapter : undefined;
                 const importedEnd = endValue === undefined ? "" : decimal(String(endValue));
                 if (importedEnd === null) throw new Error("Invalid last_chapter in map JSON");
+                if (imported.some(row => row.first_chapter.trim().startsWith("-"))) {
+                  throw new Error("This boundary map contains negative chapters. Import an Exact Book Map with a books array and an explicit ordered chapters array for each volume. Export source chapters to prepare the exact map.");
+                }
                 edit(validatedRows(imported));
                 setExactDraft(null);
                 setLastChapter(importedEnd);
