@@ -12,7 +12,7 @@ from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from tankarr.chapter_mapping import canonical_number
+from tankarr.chapter_mapping import canonical_number, source_prologue_labels
 from tankarr.chapter_map import prologue_index
 from tankarr.source_numbering import (
     is_season_zero_episode,
@@ -265,6 +265,9 @@ def reconcile_numbering(
     to themselves, whatever their titles say.
     """
 
+    # Recognize a complete named opening run even when the caller has no
+    # edition map (or supplies only numeric canonical labels).
+    canonical_labels = frozenset(canonical_labels) | source_prologue_labels(releases)
     decisions: dict[str, dict[str, Any]] = {}
     chapter_releases = [
         release
@@ -345,6 +348,10 @@ def reconcile_numbering(
         # Do not let a provider's numeric index make an explicitly named
         # prologue into an ordinary chapter merely because that number is mapped.
         if ordinal is not None:
+            decisions[str(release["id"])] = _decision(
+                release, None, status="unmapped", method="special_title",
+                confidence=1.0, evidence={"title": str(release.get("title") or "")},
+            )
             continue
         if label is not None and label in canonical_labels:
             decisions[str(release["id"])] = _decision(
