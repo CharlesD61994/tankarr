@@ -91,7 +91,7 @@ function BookRow({ book, chapters, filter, order, ...actions }: GroupActions & {
     || book.files.some((file) => file.id === bookmark.chapter_id)
     || book.chapters.some((chapter) => chapter.releases.some((release) => release.id === bookmark.chapter_id))
   );
-  const coverUrl = actions.bookCoverUrl?.(book) ?? null;
+  const coverUrl = book.owned ? actions.bookCoverUrl?.(book) ?? null : null;
   const file = book.files.find((item) => item.id === book.open_release_id) ?? book.files[0];
   const bookDetails = book.pages ? tn(book.pages, "{count} page", "{count} pages") : t("On disk");
   const description = book.owned
@@ -104,15 +104,16 @@ function BookRow({ book, chapters, filter, order, ...actions }: GroupActions & {
   const primary = readyToAssemble(book) && actions.onAssembleBook
       ? <button type="button" className="btn btn-small" disabled={actions.busy} aria-label={t("Assemble volume {volume}", { volume: book.volume })} onClick={() => actions.onAssembleBook?.(book)}>{t("Assemble volume")}</button>
       : plan === "missing" || plan === "partial"
-      ? <button type="button" className="btn btn-small" disabled={actions.busy} aria-label={t("Automatically search book {volume}", { volume: book.volume })} onClick={() => actions.onAutomaticSearchBook(book)}>{t("Search")}</button>
+      ? <button type="button" className="btn btn-small book-search-action" disabled={actions.busy} aria-label={t("Automatically search book {volume}", { volume: book.volume })} title={t("Search")} onClick={() => actions.onAutomaticSearchBook(book)}><Icon name="search" size={22} /><span>{t("Search")}</span></button>
       : null;
   return <section className={`book-row${book.estimated && !book.owned ? " is-estimated" : ""}${book.ignored ? " is-ignored" : ""}`} aria-label={t("Book {volume}", { volume: book.volume })}>
     <div className="book-row-line">
-      {canExpand && !book.owned
+      {coverUrl
+        ? <Cover url={coverUrl} title={t("Book {volume}", { volume: book.volume })} className="volume-cover book-row-cover" />
+        : canExpand && !book.owned
         ? <button type="button" className="volume-toggle" aria-expanded={!collapsed} aria-label={collapsed ? t("Expand book {volume}", { volume: book.volume }) : t("Collapse book {volume}", { volume: book.volume })} onClick={() => setCollapsedOverride(!collapsed)}><Icon name={collapsed ? "chevronRight" : "chevronDown"} /></button>
         : <span className="volume-toggle volume-toggle-empty" />}
       <h3 className="book-row-title">
-        {coverUrl ? <Cover url={coverUrl} title={t("Book {volume}", { volume: book.volume })} className="volume-cover" /> : null}
         {t("Book")} {book.volume}
       </h3>
       <div className="book-row-mid">
@@ -127,9 +128,9 @@ function BookRow({ book, chapters, filter, order, ...actions }: GroupActions & {
       </div>
       <div className="book-row-actions">
         {primary}
-        {url ? <a className="btn btn-ghost btn-small btn-icon" href={url} target="_blank" rel="noreferrer" aria-label={t("Read book {volume} in {reader}", { volume: book.volume, reader: actions.readerLabel })} title={url.startsWith("#/") ? t("Read") : t("Read in {reader}", { reader: actions.readerLabel })}><Icon name="library" size={14} /></a> : null}
+        {url ? <a className="btn btn-ghost btn-small btn-icon" href={url} target="_blank" rel="noreferrer" aria-label={t("Read book {volume} in {reader}", { volume: book.volume, reader: actions.readerLabel })} title={url.startsWith("#/") ? t("Read") : t("Read in {reader}", { reader: actions.readerLabel })}><Icon name="library" size={22} /></a> : null}
         <details className="row-menu">
-          <summary className="btn btn-ghost btn-small btn-icon" aria-label={t("More actions for book {volume}", { volume: book.volume })} title={t("More")}>⋯</summary>
+          <summary className="btn btn-ghost btn-small btn-icon" aria-label={t("More actions for book {volume}", { volume: book.volume })} title={t("More")}><Icon name="more" size={22} /></summary>
           <div className="row-menu-panel">
             <label className="row-menu-item">{t("Monitoring")}
               <select className="input volume-monitor-select" aria-label={t("Monitoring for book {volume}", { volume: book.volume })} value={book.volume_monitor_state} disabled={actions.busy || actions.monitoringLocked} title={actions.monitoringLocked ? t("The series is manually marked up to date") : undefined} onChange={(event) => actions.onSetBookMonitoring(book, event.target.value as VolumeMonitorState)}>

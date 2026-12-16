@@ -1002,7 +1002,14 @@ export default function SeriesPage({ id }: { id: string }) {
         onAssembleBook={(book) => void assembleVolumes([book])}
         onAssembleAll={(books) => void assembleVolumes(books)}
         onChooseBookCover={setVolumeCover}
-        bookCoverUrl={(book) => volumeArtwork(manga, book.volume)?.artwork_url ?? null}
+        bookCoverUrl={(book) => {
+          if (!book.owned) return null;
+          const artwork = volumeArtwork(manga, book.volume)?.artwork_url;
+          if (artwork) return artwork;
+          const cbz = book.files.find((file) => file.id === book.open_release_id && /\.cbz$/i.test(file.library_path ?? ""))
+            ?? book.files.find((file) => /\.cbz$/i.test(file.library_path ?? ""));
+          return cbz ? `/api/reader/books/${encodeURIComponent(cbz.id)}/pages/0` : null;
+        }}
         renderChapterRows={(chapters, book) => chapters.map((chapter) => {
           const best = chapter.releases.length ? preferredRelease(chapter.releases, manga.preferred_source_key) : undefined;
           const downloaded = chapter.releases.find((release) => release.id === chapter.open_release_id)

@@ -17,6 +17,7 @@ function view(groups: SeriesUnits, bookmark?: import("../types").ReaderLink["boo
   const actions = {
     bookmark, busy: false, readerLabel: "Stump", readerUrl: (id: string) => id === "owned-book" ? "https://reader.example/book/owned-book" : undefined,
     onAssembleBook: vi.fn(), onAssembleAll: vi.fn(),
+    bookCoverUrl: (item: SeriesBookGroup) => `/api/reader/books/${item.volume}/pages/0`,
     onSetBookMonitoring: vi.fn(), onAutomaticSearchBook: vi.fn(), onSearchBook: vi.fn(), onDeleteBookFiles: vi.fn(), onRetireDuplicates: vi.fn(), onSetBoundaries: vi.fn(),
     renderChapterRows: (chapters: SeriesUnitChapter[]) => chapters.map((item) => <tr key={item.key}><td>{`Chapter ${item.chapter}`}</td></tr>),
   };
@@ -338,4 +339,18 @@ it("offers manual assembly only for eligible books and includes every eligible v
   expect(screen.queryByRole("button", { name: "Assemble volume 5" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Assemble all available volumes (2)" }));
   expect(actions.onAssembleAll).toHaveBeenCalledWith([ready, second]);
+});
+
+
+it("displays a miniature only for owned volumes and retains accessible search and reader actions", () => {
+  view(data([
+    book("1", [], { owned: true, status: "owned", open_release_id: "owned-book" }),
+    book("2", [chapter("2")]),
+  ]));
+  const owned = screen.getByRole("region", { name: "Book 1" });
+  const missing = screen.getByRole("region", { name: "Book 2" });
+  expect(within(owned).getByRole("img", { name: "Book 1" }).getAttribute("src")).toContain("/api/reader/books/1/pages/0");
+  expect(within(missing).queryByRole("img")).toBeNull();
+  expect(within(owned).getByRole("link", { name: "Read book 1 in Stump" })).toBeTruthy();
+  expect(within(missing).getByRole("button", { name: "Automatically search book 2" })).toBeTruthy();
 });
