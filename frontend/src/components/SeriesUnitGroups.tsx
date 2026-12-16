@@ -97,7 +97,7 @@ function BookRow({ book, chapters, filter, order, ...actions }: GroupActions & {
   const description = book.owned
     ? bookDetails
     : plan === "missing" || plan === "partial"
-      ? t("Search selected missing chapters")
+      ? t("Search all missing chapters")
       : book.plan_text
       ?? (plan === "book" ? bookDetails
       : plan === "assemble" ? t("All chapters on disk")
@@ -106,7 +106,7 @@ function BookRow({ book, chapters, filter, order, ...actions }: GroupActions & {
   const primary = readyToAssemble(book) && actions.onAssembleBook
       ? <button type="button" className="btn btn-small" disabled={actions.busy} aria-label={t("Assemble volume {volume}", { volume: book.volume })} onClick={() => actions.onAssembleBook?.(book)}>{t("Assemble volume")}</button>
       : plan === "missing" || plan === "partial"
-      ? <button type="button" className="btn btn-small book-search-action" disabled={actions.busy} aria-label={t("Automatically search book {volume}", { volume: book.volume })} title={t("Search selected missing chapters")} onClick={() => actions.onAutomaticSearchBook(book, true)}><Icon name="search" size={22} /><span>{t("Search")}</span></button>
+      ? <button type="button" className="btn btn-small book-search-action" disabled={actions.busy} aria-label={t("Automatically search book {volume}", { volume: book.volume })} title={t("Search all missing chapters")} onClick={() => actions.onAutomaticSearchBook(book, true)}><Icon name="search" size={22} /><span>{t("Search")}</span></button>
       : null;
   return <section className={`book-row${book.estimated && !book.owned ? " is-estimated" : ""}${book.ignored ? " is-ignored" : ""}`} aria-label={t("Book {volume}", { volume: book.volume })}>
     <div className="book-row-line">
