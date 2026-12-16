@@ -772,7 +772,7 @@ def select_releases(
     else:
         selected, dropped = (
             normalize_chapter_releases(items, canonical_labels)
-            if canonical_labels
+            if canonical_labels != confirmed_preludes
             else (list(normalized), dict(normalization_dropped))
         )
         selected, unconfirmed = confirm_chapter_numbers(selected)
