@@ -47,3 +47,41 @@ def test_unnumbered_first_book_and_duplicate_are_reported():
 def test_nested_list_cells_and_signed_chapters():
     html = '<table><tr><th>1</th><td>2008</td><td>978-1-59116-441-8</td></tr><tr><td colspan="3"><table><tr><td><ul><li>Bleach-108. A<sup>[2]</sup></li><li>Bleach-107. B</li></ul></td></tr></table></td></tr></table>'
     assert parse_volume_lists(html, "Bleach")["books"] == [{"volume": "1", "chapters": ["-108", "-107"]}]
+
+
+
+def test_french_tomebd_source_with_nested_templates():
+    from tankarr.wikipedia_book_map import parse_volume_wikitext
+
+    source = """
+{{TomeBD
+ |volume=1
+ |sortie_1={{Date rapide|5|janvier|2002}}
+ |isbn_1=4-08-873213-8
+ |chapitre=<div>
+* Bleach1. A
+* Bleach2. B
+* Bleach0.8. C
+</div>
+ |extra={{Poème Bleach|Some text|Other text}}
+}}
+{{TomeBD
+ |volume=2
+ |chapitre=<div>
+* Bleach-108. A
+* Bleach-107. B<ref name="test"/>
+* Bleach3. C
+</div>
+}}
+"""
+    result = parse_volume_wikitext(source, "Bleach")
+    assert result["books"] == [
+        {"volume": "1", "chapters": ["1", "2", "0.8"]},
+        {"volume": "2", "chapters": ["-108", "-107", "3"]},
+    ]
+    assert not result["duplicates"]
+    assert not result["missing_volumes"]
+
+
+def test_volume_prefix_independent_from_provider_title():
+    assert chapter_labels("Bleach-108. A", "BLEACH (Digital)") == ["-108"]
