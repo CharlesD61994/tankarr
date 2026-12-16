@@ -4165,11 +4165,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return response
 
             direct_ids = [str(release["id"]) for release in direct_releases]
-            preferred = (
-                database.preferred_missing_releases(manga_id, direct_ids)
-                if direct_ids
-                else []
-            )
+            rejection_reasons: dict[str, list[str]] = {}
+            if direct_ids and request.chapter is not None:
+                preferred = database.chapter_recovery_candidates(
+                    manga_id,
+                    direct_ids,
+                    include_active=True,
+                    explain=rejection_reasons,
+                    downloadable=service.can_download_release,
+                )
+            else:
+                preferred = (
+                    database.preferred_missing_releases(manga_id, direct_ids)
+                    if direct_ids
+                    else []
+                )
             active = next(
                 (release for release in preferred if release.get("queue_status")),
                 None,
@@ -4188,8 +4198,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return response
             if preferred:
                 if request.chapter is not None:
+                    rejection_reasons.clear()
                     jobs = await service.create_missing_download_jobs(
-                        manga_id, direct_ids, explicit_chapter=True
+                        manga_id, direct_ids, explicit_chapter=True, explain=rejection_reasons
                     )
                     queued = 0
                     for job in jobs:
@@ -4238,6 +4249,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "the library or queue may have changed."
                     )
                     state = "not_queued"
+                if request.chapter is not None:
+                    # Do not surface unrelated slots or the ordinary ranking
+                    # of alternatives as the cause of a queue refusal.
+                    chosen_ids = [str(row["id"]) for row in preferred] or direct_ids
+                    details = list(dict.fromkeys(
+                        item
+                        for release_id in chosen_ids
+                        for item in rejection_reasons.get(release_id, [])
+                        if not item.startswith(("Another eligible source", "Outside the requested"))
+                    ))
+                    if details:
+                        reason = "; ".join(details[:3]) + "."
+                    logger.info(
+                        "Explicit chapter search refused for %s chapter %s: %s",
+                        manga_id, request.chapter, details or reason,
+                    )
                 response.update(
                     state=state,
                     message=f"{reason} Interactive Search is still available.",

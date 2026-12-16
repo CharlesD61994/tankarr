@@ -3935,10 +3935,23 @@ class Database:
             manga_id, chapter_ids, include_active=False
         )
 
-    def chapter_recovery_candidates(self, manga_id: str) -> list[dict[str, Any]]:
+    def chapter_recovery_candidates(
+        self,
+        manga_id: str,
+        chapter_ids: Iterable[str] | None = None,
+        *,
+        include_active: bool = False,
+        explain: dict[str, list[str]] | None = None,
+        downloadable: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> list[dict[str, Any]]:
         """Explicit chapter recovery, retaining normal safety and dedupe gates."""
         return self._preferred_missing_releases(
-            manga_id, None, include_active=False, unit_override="chapters"
+            manga_id,
+            chapter_ids,
+            include_active=include_active,
+            unit_override="chapters",
+            explain=explain,
+            downloadable=downloadable,
         )
 
     def wanted_inputs(self) -> dict[str, Any]:
@@ -4204,6 +4217,7 @@ class Database:
         include_active: bool,
         unit_override: str | None = None,
         explain: dict[str, list[str]] | None = None,
+        downloadable: Callable[[dict[str, Any]], bool] | None = None,
     ) -> list[dict[str, Any]]:
         def rejected(release: dict[str, Any], reason: str) -> None:
             if explain is not None:
@@ -4620,6 +4634,19 @@ class Database:
             excluded(releases, monitored_releases, "This release is not monitored")
             if not monitored_releases:
                 continue
+            if downloadable is not None:
+                supported = [row for row in monitored_releases if downloadable(row)]
+                excluded(
+                    monitored_releases,
+                    supported,
+                    "Download provider is not configured for this release",
+                )
+                # An active job must still be reported even if its provider
+                # is no longer configured, so a second click cannot duplicate it.
+                if not supported and key not in active_by_logical_key:
+                    continue
+                if supported:
+                    monitored_releases = supported
             unblocked = [
                 release
                 for release in monitored_releases

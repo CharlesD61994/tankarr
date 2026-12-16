@@ -2955,6 +2955,7 @@ class TankarrService:
         chapter_ids: list[str] | None = None,
         *,
         explicit_chapter: bool = False,
+        explain: dict[str, list[str]] | None = None,
     ) -> list[dict[str, Any]]:
         """Select candidates and create jobs atomically against delete operations.
 
@@ -2977,9 +2978,21 @@ class TankarrService:
             manga = self.database.get_manga(manga_id)
             covered = self._chapters_covered_by_books(manga)
             jobs: list[dict[str, Any]] = []
-            candidates = self.database.preferred_download_candidates(
-                manga_id, chapter_ids
-            )
+            if explicit_chapter:
+                candidates = self.database.chapter_recovery_candidates(
+                    manga_id,
+                    chapter_ids,
+                    explain=explain,
+                    downloadable=self.can_download_release,
+                )
+            else:
+                candidates = self.database.preferred_download_candidates(
+                    manga_id, chapter_ids
+                )
+            def refused(row: dict[str, Any], reason: str) -> None:
+                if explain is not None:
+                    explain.setdefault(str(row["id"]), []).append(reason)
+
             if explicit_chapter:
                 # Do not start chapters of a book already being fetched.
                 pending_books = {
@@ -2993,11 +3006,15 @@ class TankarrService:
                         pending_books.update(
                             self.database._volume_coverage(row.get("volume"))
                         )
-                candidates = [
-                    row for row in candidates
-                    if not is_volume_release(row)
-                    and str(row.get("volume") or "") not in pending_books
-                ]
+                eligible = []
+                for row in candidates:
+                    if is_volume_release(row):
+                        refused(row, "This release is a whole volume, not a chapter")
+                    elif str(row.get("volume") or "") in pending_books:
+                        refused(row, "A download of this whole volume is already active")
+                    else:
+                        eligible.append(row)
+                candidates = eligible
             else:
                 candidates = self._volume_first_candidates(manga_id, candidates)
             for chapter in candidates:
@@ -3006,14 +3023,17 @@ class TankarrService:
                 # A torrent/usenet offer must go through its own acquisition
                 # path after the book match has been verified.
                 if not self.can_download_release(chapter):
+                    refused(chapter, "Download provider is not configured for this release")
                     continue
                 # A fully blocked slot stays visible in Wanted but never
                 # re-queues automatically; History retry unblocks explicitly.
                 if chapter.get("blocked"):
+                    refused(chapter, "Release blocked after a failed download")
                     continue
                 # A chapter inside a book the library already holds is not
                 # missing: fetching it again only builds a second edition.
                 if covered and _chapter_int(chapter) in covered:
+                    refused(chapter, "The library chapter index marks this chapter as covered by an owned book")
                     continue
                 try:
                     jobs.append(
@@ -3034,6 +3054,7 @@ class TankarrService:
                 except ValueError as exc:
                     # One release the queue refuses (unresolved numbering)
                     # must not cost the series every other slot.
+                    refused(chapter, str(exc))
                     logger.warning(
                         "Skipped release %s of %s: %s", chapter["id"], manga_id, exc
                     )

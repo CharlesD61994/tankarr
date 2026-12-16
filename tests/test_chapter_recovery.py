@@ -196,3 +196,29 @@ async def test_explicit_chapter_search_waits_for_active_volume(recovery):
     assert await service.create_missing_download_jobs(
         "manga-1", ["c1"], explicit_chapter=True
     ) == []
+
+
+@pytest.mark.asyncio
+async def test_explicit_chapter_uses_recovery_selector_without_operator_map(recovery):
+    service, database = recovery.service, recovery.database
+    assert database.chapter_recovery_candidates("manga-1", ["c2"])
+    assert not database.preferred_download_candidates("manga-1", ["c2"])
+    jobs = await service.create_missing_download_jobs(
+        "manga-1", ["c2"], explicit_chapter=True
+    )
+    assert [job["chapter_id"] for job in jobs] == ["c2"]
+    assert await service.create_missing_download_jobs(
+        "manga-1", ["c2"], explicit_chapter=True
+    ) == []
+
+
+@pytest.mark.asyncio
+async def test_explicit_chapter_reports_unconfigured_provider(recovery, monkeypatch):
+    service, database = recovery.service, recovery.database
+    monkeypatch.setattr(service, "can_download_release", lambda row: False)
+    reasons = {}
+    jobs = await service.create_missing_download_jobs(
+        "manga-1", ["c1"], explicit_chapter=True, explain=reasons
+    )
+    assert jobs == []
+    assert "Download provider is not configured for this release" in reasons["c1"]
