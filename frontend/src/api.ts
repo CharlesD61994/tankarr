@@ -337,16 +337,6 @@ export const api = {
     const path = `/api/manga/${encodeURIComponent(id)}?compact=true`;
     return request<Manga>(fresh ? `${path}&fresh=true` : path, signal ? { signal } : undefined, path);
   },
-  previewBookAssembly: (mangaId: string, volume: string) =>
-    request<{ confirmation_snapshot: string; filename: string; pages: number }>(
-      `/api/manga/${encodeURIComponent(mangaId)}/volumes/${encodeURIComponent(volume)}/assemble?dry_run=true`,
-      { method: "POST" },
-    ),
-  assembleBook: (mangaId: string, volume: string, confirmation: string) =>
-    request<{ filename: string; retirement?: { cleanup_errors?: unknown[]; quarantine_files_remaining?: number } }>(
-      `/api/manga/${encodeURIComponent(mangaId)}/volumes/${encodeURIComponent(volume)}/assemble?${new URLSearchParams({ confirmation_snapshot: confirmation, manual_ui: "true" })}`,
-      { method: "POST" },
-    ),
   readerLink: (id: string) =>
     request<ReaderLink>(`/api/manga/${encodeURIComponent(id)}/reader-link`),
   readerBookmarks: () => request<ReaderBookmark[]>("/api/reader/bookmarks"),
@@ -725,7 +715,7 @@ export const api = {
   previewAuditSourceRejection: (mangaId: string, source: SeriesAuditSourceKey, revision: string, signal?: AbortSignal) => request<SeriesAuditPreview>(`/api/manga/${encodeURIComponent(mangaId)}/audit/reject-source?dry_run=true`, { method: "POST", body: JSON.stringify({ ...source, revision }), signal }),
   rejectAuditSource: (mangaId: string, source: SeriesAuditSourceKey, revision: string, snapshot: string, signal?: AbortSignal) => request<SeriesAuditResult>(`/api/manga/${encodeURIComponent(mangaId)}/audit/reject-source?${new URLSearchParams({ confirmation_snapshot: snapshot })}`, { method: "POST", body: JSON.stringify({ ...source, revision }), signal }),
   previewBookAssembly: (mangaId: string, volume: string, signal?: AbortSignal) => request<BookAssemblyPreview>(`/api/manga/${encodeURIComponent(mangaId)}/volumes/${encodeURIComponent(volume)}/assemble?dry_run=true`, { method: "POST", signal }),
-  assembleBook: (mangaId: string, volume: string, snapshot: string, signal?: AbortSignal) => request<BookAssemblyResult>(`/api/manga/${encodeURIComponent(mangaId)}/volumes/${encodeURIComponent(volume)}/assemble?${new URLSearchParams({ confirmation_snapshot: snapshot })}`, { method: "POST", signal }),
+  assembleBook: (mangaId: string, volume: string, snapshot: string, signal?: AbortSignal, manualUI = false) => request<BookAssemblyResult>(`/api/manga/${encodeURIComponent(mangaId)}/volumes/${encodeURIComponent(volume)}/assemble?${new URLSearchParams({ confirmation_snapshot: snapshot, ...(manualUI ? { manual_ui: "true" } : {}) })}`, { method: "POST", signal }),
   previewBooksAssembly: (mangaId: string, signal?: AbortSignal) => request<BooksAssemblyPreview>(`/api/manga/${encodeURIComponent(mangaId)}/assemble?dry_run=true`, { method: "POST", signal }),
   assembleBooks: (mangaId: string, snapshot: string, signal?: AbortSignal) => request<BooksAssemblyResult>(`/api/manga/${encodeURIComponent(mangaId)}/assemble?${new URLSearchParams({ confirmation_snapshot: snapshot })}`, { method: "POST", signal }),
   seriesUnits: (mangaId: string, signal?: AbortSignal) => request<SeriesUnits>(`/api/manga/${encodeURIComponent(mangaId)}/units`, { signal }),

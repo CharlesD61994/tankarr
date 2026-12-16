@@ -474,7 +474,7 @@ export default function SeriesPage({ id }: { id: string }) {
         try {
           // Preview each volume immediately before mutation, not from stale UI counts.
           const preview = await api.previewBookAssembly(id, volume);
-          const result = await api.assembleBook(id, volume, preview.confirmation_snapshot);
+          const result = await api.assembleBook(id, volume, preview.confirmation_snapshot, undefined, true);
           assembled += 1;
           if (result.retirement?.cleanup_errors?.length || result.retirement?.quarantine_files_remaining) {
             errors.push(t("Book {volume}: published, but source cleanup is pending.", { volume }));
