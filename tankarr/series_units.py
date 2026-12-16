@@ -11,6 +11,9 @@ from tankarr.catalogue_consensus import managed_volume_count
 from tankarr.chapter_map import (
     MapEntry,
     canonical_label,
+    canonical_chapter_label,
+    chapter_order_key,
+    prologue_index,
     chapters_by_volume,
     edition_entries,
     effective_entries,
@@ -46,8 +49,7 @@ def _positive(value: object) -> int | None:
 
 
 def _sort_number(value: str) -> tuple[int, Decimal | str]:
-    label = canonical_label(value)
-    return (0, Decimal(label)) if label is not None else (1, value.casefold())
+    return chapter_order_key(value)
 
 
 def _pages(value: object) -> int | None:
@@ -140,7 +142,7 @@ def build_series_units(
     for entry in entries:
         if entry.source == "operator" and entry.exact and len(entry.volumes) == 1:
             for value in entry.chapters:
-                label = canonical_label(value)
+                label = canonical_chapter_label(value)
                 if label is not None:
                     operator_owners[label].add(entry.volumes[0])
     chapter_choices = manga.get("_chapter_monitor_choices") or {}
@@ -207,10 +209,10 @@ def build_series_units(
     assignments: dict[str, set[str]] = defaultdict(set)
     for volume, labels in exact_map.items():
         for label in labels:
-            if canonical_label(label) is not None:
+            if canonical_chapter_label(label) is not None:
                 assignments[label].add(volume)
     exact_map = {
-        volume: {label for label in labels if canonical_label(label) is not None}
+        volume: {label for label in labels if canonical_chapter_label(label) is not None}
         for volume, labels in exact_map.items()
     }
     exact_map = {volume: labels for volume, labels in exact_map.items() if labels}
@@ -247,7 +249,7 @@ def build_series_units(
         metadata,
         [
             {**release, "volume": None}
-            if not _is_book(release) and canonical_label(release.get("chapter")) is None
+            if not _is_book(release) and canonical_chapter_label(release.get("chapter")) is None
             else release
             for release in rows
         ],
@@ -300,7 +302,7 @@ def build_series_units(
             label
             for labels in exact_map.values()
             for label in labels
-            if Decimal(label) != Decimal(label).to_integral_value()
+            if prologue_index(label) is None and Decimal(label) != Decimal(label).to_integral_value()
             and label not in canonical_decimals
             and label not in mapped_part_labels
         }
@@ -324,7 +326,7 @@ def build_series_units(
             label is None
             and str(release.get("numbering_status") or "mapped") == "mapped"
         ):
-            label = canonical_label(release.get("chapter"))
+            label = canonical_chapter_label(release.get("chapter"))
         if label is None:
             if release.get("downloaded"):
                 slot = _new_slot(
@@ -341,9 +343,9 @@ def build_series_units(
         if label in mapped_part_parents and not release.get("downloaded"):
             continue
         if label not in chapter_slots:
-            number = Decimal(label)
+            number = Decimal(label) if prologue_index(label) is None else None
             expected = label in operator_owners or label in canonical_decimals or (
-                number > 0
+                number is not None and number > 0
                 and number == number.to_integral_value()
                 and (release.get("downloaded") or not is_unpublished(release))
             )
@@ -357,7 +359,7 @@ def build_series_units(
             if (
                 catalogue_end is not None
                 and not release.get("downloaded")
-                and number > catalogue_end
+                and number is not None and number > catalogue_end
             ):
                 continue
             # Where the index ended the numbering, a release numbered past it
@@ -367,7 +369,7 @@ def build_series_units(
             # those numbers; a release must not put them back. A file on disk
             # still keeps its row.
             end = index.get("sequence_end")
-            if end is not None and not release.get("downloaded") and number > end:
+            if end is not None and not release.get("downloaded") and number is not None and number > end:
                 continue
             chapter_slots[label] = _new_slot(
                 label, f"chapter:{label}", default_monitored, expected=expected
@@ -667,8 +669,8 @@ def build_series_units(
                     }
                 ),
                 "chapter_range": {
-                    "first": min(labels, key=Decimal),
-                    "last": max(labels, key=Decimal),
+                    "first": min(labels, key=chapter_order_key),
+                    "last": max(labels, key=chapter_order_key),
                 }
                 if labels
                 else None,
