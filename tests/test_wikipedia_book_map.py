@@ -129,3 +129,26 @@ def test_automatic_lookup_uses_normalized_title(monkeypatch):
     result = asyncio.run(wiki.find_wikipedia_book_map("BLEACH", 1))
     assert result["can_import"]
     assert result["books"] == [{"volume": "1", "chapters": ["1"]}]
+
+
+
+def test_same_printed_number_resolves_only_with_distinct_source_titles():
+    from tankarr.wikipedia_book_map import parse_volume_lists, resolve_duplicate_labels
+
+    html = "<table>" + volume(23, ["Bleach205. A", "Bleach0. Side-A the sand", "Bleach0. Side-B the rotator"]) + "</table>"
+    result = parse_volume_lists(html, "Bleach")
+    assert result["duplicates"] == ["0"]
+    assert len(result["duplicate_entries"]) == 2
+    rows = [
+        {"chapter": "0.1", "title": "Side-A the sand"},
+        {"chapter": "0.2", "title": "Side-B the rotator"},
+    ]
+    # These numeric labels are synthetic fixture values, not assumed
+    # Bleach provider numbering.
+    matched = resolve_duplicate_labels(result, rows)
+    assert matched["duplicates"] == []
+    assert matched["books"][0]["chapters"] == ["205", "0.1", "0.2"]
+    assert len(matched["resolved_duplicates"]) == 2
+    assert resolve_duplicate_labels(result, rows[:1])["duplicates"] == ["0"]
+    assert resolve_duplicate_labels(result, rows + [{"chapter": "0.3", "title": "Side-A the sand"}])["duplicates"] == ["0"]
+    assert result["books"][0]["chapters"] == ["205", "0", "0"]
