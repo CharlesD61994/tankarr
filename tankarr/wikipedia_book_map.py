@@ -133,6 +133,7 @@ def parse_volume_lists(html, series_title):
     current = None
     consumed = False
     chapter_count = 0
+    details = []
     for row in parser.rows:
         cells = [_text(cell) for cell in row["cells"]]
         items = [_text(item) for item in row["items"] if _text(item)]
@@ -161,7 +162,9 @@ def parse_volume_lists(html, series_title):
                 chapter_count += len(labels)
                 if chapter_count > MAX_CHAPTERS:
                     raise ValueError("Wikipedia map exceeds chapter limit")
-                books[current].extend(labels)
+                for label in labels:
+                    details.append({"volume": current, "position": len(books[current]), "label": label, "description": item[:250]})
+                    books[current].append(label)
             else:
                 unresolved.append({"volume": current, "description": item[:250]})
     volumes = [{"volume": v, "chapters": labels} for v, labels in books.items() if labels]
@@ -175,7 +178,7 @@ def parse_volume_lists(html, series_title):
         missing = sorted(set(missing) | {str(n) for n in range(1, highest + 1) if str(n) not in books}, key=int)
     return {"books": volumes, "missing_volumes": missing,
             "unresolved": unresolved[:200], "unresolved_count": len(unresolved),
-            "duplicates": duplicates}
+            "duplicates": duplicates, "duplicate_entries": [entry for entry in details if entry["label"] in duplicates]}
 
 
 def _template_fields(text):
@@ -214,6 +217,7 @@ def parse_volume_wikitext(wikitext, series_title):
     """Read explicit TomeBD / Graphic novel list parameters from article source."""
     books = {}
     unresolved = []
+    details = []
     for match in re.finditer(r"\{\{\s*(?:TomeBD|Graphic novel list(?:/[^|}\n]+)?)\s*\|", wikitext, re.I):
         depth = 1
         i = match.end()
@@ -254,7 +258,9 @@ def parse_volume_wikitext(wikitext, series_title):
             text = unescape(re.sub(r"<[^>]*>", "", text)).replace("'''", "").replace("''", "").strip()
             found = chapter_labels(text, series_title)
             if found:
-                labels.extend(found)
+                for label in found:
+                    details.append({"volume": volume, "position": len(labels), "label": label, "description": text[:250]})
+                    labels.append(label)
             elif text:
                 unresolved.append({"volume": volume, "description": text[:250]})
         books[volume] = labels
@@ -263,8 +269,64 @@ def parse_volume_wikitext(wikitext, series_title):
     volumes = [{"volume": v, "chapters": labels} for v, labels in sorted(books.items(), key=lambda pair: int(pair[0])) if labels]
     missing = [str(n) for n in range(1, max(map(int, books), default=0) + 1) if not books.get(str(n))]
     counts = Counter(label for book in volumes for label in book["chapters"])
+    duplicates = sorted(label for label, count in counts.items() if count > 1)
     return {"books": volumes, "missing_volumes": missing, "unresolved": unresolved[:200],
-            "unresolved_count": len(unresolved), "duplicates": sorted(label for label, count in counts.items() if count > 1)}
+            "unresolved_count": len(unresolved), "duplicates": duplicates,
+            "duplicate_entries": [entry for entry in details if entry["label"] in duplicates]}
+
+
+def _chapter_title_key(text):
+    """Compare complete chapter titles, ignoring numbering and punctuation."""
+    raw = str(text or "").strip().casefold()
+    raw = re.sub(r"^(?:chapter|chapitre|episode|bleach)\s*", "", raw)
+    raw = re.sub(r"^[-−]?\d+(?:\.\d+)?[a-z]?\s*[.:)\-–—]*\s*", "", raw)
+    return " ".join(re.findall(r"[^\W_]+", raw))
+
+
+def resolve_duplicate_labels(result, releases):
+    """Resolve repeated printed numbers only against unambiguous mapped titles.
+
+    Never invent a decimal identifier, drop a special, or change release data.
+    All occurrences of a conflicting label must resolve together.
+    """
+    import copy
+
+    result = copy.deepcopy(result)
+    details = result.get("duplicate_entries", [])
+    books = {book["volume"]: book["chapters"] for book in result["books"]}
+    title_labels = {}
+    for release in releases or ():
+        if str(release.get("release_unit") or "chapter") == "volume" or str(release.get("numbering_status") or "mapped") != "mapped":
+            continue
+        title = _chapter_title_key(release.get("title"))
+        label = canonical_label(release.get("canonical_chapter") or release.get("chapter"))
+        if title and label is not None:
+            title_labels.setdefault(title, set()).add(label)
+    resolved = []
+    for label in list(result["duplicates"]):
+        conflicts = [entry for entry in details if entry["label"] == label]
+        if len(conflicts) < 2:
+            continue
+        reserved = {value for values in books.values() for value in values if value != label}
+        proposed = []
+        for entry in conflicts:
+            key = _chapter_title_key(entry["description"])
+            matches = title_labels.get(key, set()) if len(key.split()) >= 2 else set()
+            if len(matches) != 1:
+                break
+            value = next(iter(matches))
+            if value in reserved or value in proposed:
+                break
+            proposed.append(value)
+        if len(proposed) != len(conflicts):
+            continue
+        for entry, value in zip(conflicts, proposed):
+            books[entry["volume"]][entry["position"]] = value
+            resolved.append({**entry, "matched_label": value})
+        result["duplicates"].remove(label)
+    result["duplicate_entries"] = [entry for entry in details if entry["label"] in result["duplicates"]]
+    result["resolved_duplicates"] = resolved
+    return result
 
 
 async def _bounded_get(client, url, params=None):
@@ -309,7 +371,7 @@ async def _resolve_article(client, lang, article):
     return article
 
 
-async def find_wikipedia_book_map(title, expected_books=None, page=None, language=None):
+async def find_wikipedia_book_map(title, expected_books=None, page=None, language=None, releases=None):
     # Known hosts only, no arbitrary URL fetches or redirects to third parties.
     title = str(title).strip()[:180]
     if not title:
@@ -401,6 +463,7 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
                 visited.add(key)
             if not result["books"]:
                 continue
+            result = resolve_duplicate_labels(result, releases)
             parsed_title = str(parsed.get("title") or article)
             result.update(
                 source="Wikipedia", language=lang, article=parsed_title,
@@ -418,8 +481,10 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
                 result["warnings"].append("No numbered chapters found for volumes: " + ", ".join(result["missing_volumes"]))
             if expected_books and count != expected_books:
                 result["warnings"].append(f"Found {count} mapped books; your edition expects {expected_books}.")
+            if result["resolved_duplicates"]:
+                result["warnings"].append("Repeated printed numbers matched to distinct existing source chapter labels by title. Review the matches.")
             if result["duplicates"]:
-                result["warnings"].append("Conflicting duplicate labels: " + ", ".join(result["duplicates"][:30]))
+                result["warnings"].append("Conflicting duplicate labels: " + ", ".join(result["duplicates"][:30]) + ". These are not necessarily duplicate stories; review their titles and export source chapters to identify each one.")
             result["can_import"] = not result["missing_volumes"] and not result["duplicates"] and (not expected_books or count == expected_books)
             if not expected_books:
                 result["warnings"].append("No independent edition book count is available; verify that the list is complete.")
