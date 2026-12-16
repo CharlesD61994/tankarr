@@ -85,3 +85,47 @@ def test_french_tomebd_source_with_nested_templates():
 
 def test_volume_prefix_independent_from_provider_title():
     assert chapter_labels("Bleach-108. A", "BLEACH (Digital)") == ["-108"]
+
+
+def test_uppercase_provider_title_is_normalized():
+    from tankarr.wikipedia_book_map import _article_title_candidates
+
+    assert _article_title_candidates("BLEACH")[0] == "Bleach"
+    assert _article_title_candidates("FULLMETAL ALCHEMIST")[0] == "Fullmetal Alchemist"
+    assert _article_title_candidates("Hunter × Hunter")[0] == "Hunter × Hunter"
+
+
+def test_search_resolves_case_without_accepting_unrelated_articles(monkeypatch):
+    import asyncio
+    import json
+    from tankarr import wikipedia_book_map as wiki
+
+    async def fake_get(client, url, params):
+        assert params["list"] == "search"
+        return json.dumps({"query": {"search": [
+            {"title": "Liste des épisodes de Bleach"},
+            {"title": "Liste des chapitres de Bleach"},
+        ]}}).encode()
+
+    monkeypatch.setattr(wiki, "_bounded_get", fake_get)
+    assert asyncio.run(wiki._resolve_article(None, "fr", "Liste des chapitres de BLEACH")) == "Liste des chapitres de Bleach"
+    assert asyncio.run(wiki._resolve_article(None, "fr", "Liste des chapitres de Naruto")) == "Liste des chapitres de Naruto"
+
+
+def test_automatic_lookup_uses_normalized_title(monkeypatch):
+    import asyncio
+    import json
+    from tankarr import wikipedia_book_map as wiki
+
+    async def fake_get(client, url, params=None):
+        if params["action"] == "query":
+            return b'{"query":{"search":[{"title":"Liste des chapitres de Bleach"}]}}'
+        assert params["page"] == "Liste des chapitres de Bleach"
+        assert params["prop"] == "wikitext|revid"
+        return json.dumps({"parse": {"title": params["page"], "revid": 123,
+            "wikitext": "{{TomeBD|volume=1|chapitre=\\n* Bleach1. A\\n}}".replace("\\n", "\n")}}).encode()
+
+    monkeypatch.setattr(wiki, "_bounded_get", fake_get)
+    result = asyncio.run(wiki.find_wikipedia_book_map("BLEACH", 1))
+    assert result["can_import"]
+    assert result["books"] == [{"volume": "1", "chapters": ["1"]}]
