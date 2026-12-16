@@ -261,7 +261,8 @@ def test_numbered_prologues_keep_provider_identity_without_colliding():
     decisions = reconcile_numbering(rows)
     for n in range(1, 4):
         assert decisions[f"p{n}"]["source_chapter"] == str(n)
-        assert decisions[f"p{n}"]["canonical_chapter"] is None
+        assert decisions[f"p{n}"]["canonical_chapter"] == f"prologue:{n}"
+        assert decisions[f"p{n}"]["numbering_status"] == "mapped"
         assert decisions[str(n)]["canonical_chapter"] == str(n)
     ordinary = release("named", "Source", 9, title="Chapter 9: Prologue 2")
     assert reconcile_numbering([ordinary])["named"]["canonical_chapter"] == "9"
@@ -339,3 +340,32 @@ def test_owned_source_is_the_content_reference_without_publisher_roles():
     result = reconcile_numbering([*owned, *other])
     assert result["other-22"]["canonical_chapter"] == "12"
     assert result["other-22"]["numbering_method"] == "content_sequence_alignment"
+
+
+def test_export_shaped_berserk_prologues_are_recovered_without_renumbering():
+    # Synthetic IDs, but the same title/number/status pattern and counts
+    # as the observed Weeb Central catalogue. No user identifiers included.
+    rows = [release(f"c{n}", "Weeb Central", n) for n in range(1, 387) if n != 83]
+    for number in ("99.5", "350.5"):
+        rows.append({
+            **release(f"c{number}", "Weeb Central", 1, title=f"Chapter {number}"),
+            "source_chapter": number, "canonical_chapter": number, "chapter": number,
+        })
+    for n in range(1, 17):
+        rows.append({
+            **release(f"p{n}", "Weeb Central", n, title=f"Prologue {n}"),
+            "canonical_chapter": None, "chapter": None,
+            "numbering_status": "unmapped", "numbering_method": "special_title",
+            "numbering_version": 8,
+        })
+    assert len(rows) == 403
+    decisions = reconcile_numbering(rows)
+    assert all(d["numbering_status"] == "mapped" for d in decisions.values())
+    assert len({d["canonical_chapter"] for d in decisions.values()}) == 403
+    for row in rows:
+        result = decisions[row["id"]]
+        assert result["source_chapter"] == row["source_chapter"]
+        assert result["canonical_chapter"] == (
+            f'prologue:{row["source_chapter"]}' if row["id"].startswith("p")
+            else row["source_chapter"]
+        )
