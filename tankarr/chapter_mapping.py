@@ -14,6 +14,8 @@ from tankarr.chapter_map import (
     InvalidOperation,
     MapEntry,
     chapters_by_volume,
+    chapter_order_key,
+    prologue_index,
     coverage_by_chapter,
     effective_entries,
 )
@@ -153,10 +155,7 @@ def _decimal(value: object) -> Decimal | None:
 
 
 def _number_sort_key(value: object) -> tuple[int, Decimal | str]:
-    try:
-        return (0, Decimal(str(value)))
-    except (InvalidOperation, ValueError):
-        return (1, str(value))
+    return chapter_order_key(value)
 
 
 def _positive_integer(value: object) -> int | None:
@@ -601,7 +600,8 @@ def canonical_decimal_labels(
         and number != number.to_integral_value()
     )
     signed = frozenset(label for entry in entries if entry.exact and entry.source == "operator" for label in entry.chapters if label.startswith("-"))
-    return authoritative | inferred | season_openers | signed
+    preludes = frozenset(label for entry in entries if entry.exact and entry.source == "operator" for label in entry.chapters if prologue_index(label) is not None)
+    return authoritative | inferred | season_openers | signed | preludes
 
 
 def _complete_parts_on_disk(
@@ -923,7 +923,7 @@ def build_chapter_index(
     )
     signed_slots = []
     for (scope, label), grouped in numeric_groups.items():
-        if label.startswith("-") and label in operator_labels:
+        if (label.startswith("-") or prologue_index(label) is not None) and label in operator_labels:
             volume = scope or volume_from_map(label)
             signed_slots.append(_slot(key=f"chapter:{label}", chapter=label, volume=volume, releases=grouped, expected=True, special=False, evidence="map_canonical", monitor_mode=monitor_mode))
             continue
@@ -1153,7 +1153,7 @@ def build_chapter_index(
         and value < observed_max
     }
     counted_extras = (
-        len(canonical_decimals)
+        len([label for label in canonical_decimals if prologue_index(label) is None and not label.startswith("-")])
         + len(corroborated)
         + (1 if ("", 0) in main_slots else 0)
     )
@@ -1246,7 +1246,7 @@ def build_chapter_index(
             if volume not in owned_volume_numbers and volume not in operator_map:
                 continue
             for label in mapped_chapters:
-                if label.startswith("-") and label in operator_labels:
+                if (label.startswith("-") or prologue_index(label) is not None) and label in operator_labels:
                     if not any(slot["chapter"] == label for slot in canonical_slots):
                         canonical_slots.append(_slot(key=f"chapter:{label}", chapter=label, volume=volume, releases=[release for release in all_releases if not is_volume_release(release) and canonical_number(release.get("chapter")) == label], expected=True, special=False, evidence="operator_map", monitor_mode=monitor_mode))
                     continue
@@ -1459,7 +1459,7 @@ def build_chapter_index(
                 ):
                     part_labels_by_base[str(int(number))].add(part)
         for volume, labels in exact_map.items():
-            for label in sorted(labels, key=Decimal):
+            for label in sorted(labels, key=chapter_order_key):
                 if (
                     (number := _decimal(label)) is not None
                     and number != number.to_integral_value()
@@ -1742,12 +1742,13 @@ def build_chapter_index(
         for slot in slots:
             if slot.get("chapter") is not None:
                 slot["expected"] = slot["chapter"] in closed_labels
-        sequence_end = max(int(Decimal(label)) for label in closed_labels)
+        numeric_labels = [Decimal(label) for label in closed_labels if prologue_index(label) is None]
+        sequence_end = max((int(label) for label in numeric_labels), default=0)
         sequence_basis = "complete_read_map"
         expected_chapter_total = len(read_labels)
         expected_chapter_source = "complete read chapter map"
         reference_kind = "manual"
-        applied_frontier = max(Decimal(label) for label in closed_labels)
+        applied_frontier = max(numeric_labels, default=None)
 
     if reference_kind == "available" and not volume_sequence_mode:
         for slot in slots:
@@ -1757,6 +1758,7 @@ def build_chapter_index(
                     or slot.get("downloaded")
                     or slot.get("covered_by_volume")
                     or slot.get("evidence") == "gap_between_observed_chapters"
+                    or slot.get("chapter") in operator_labels
                 )
         expected_chapter_total = sum(
             1
