@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tankarr.source_numbering import numbered_prologue
+from tankarr.chapter_map import prologue_index
 from tankarr.torrent_sources import EXTERNAL_IMPORT_PROVIDERS
 
 if TYPE_CHECKING:
@@ -153,7 +154,7 @@ def volume_token(chapter: dict) -> str:
 
 
 def chapter_token(chapter: dict) -> str:
-    prologue = numbered_prologue(chapter.get("title"))
+    prologue = prologue_index(chapter.get("chapter")) or numbered_prologue(chapter.get("title"))
     if prologue is not None:
         return f"000-prologue-{prologue:03d}"
     raw_number = chapter.get("chapter")
