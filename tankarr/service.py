@@ -2093,7 +2093,7 @@ class TankarrService:
             provider = self.provider_for(current.get("provider"))
             selected_language = language or current["preferred_language"]
             try:
-                remote = await provider.get_manga(manga_id)
+                remote = await asyncio.wait_for(provider.get_manga(manga_id), timeout=35)
             except Exception as exc:
                 exc.add_note(PRIMARY_SOURCE_FAILURE_NOTE)
                 self.database.record_primary_source_result(
@@ -2103,7 +2103,9 @@ class TankarrService:
             remote["preferred_language"] = selected_language
             self.database.upsert_manga(remote, selected_language)
             try:
-                chapters = await provider.list_chapters(manga_id, selected_language)
+                chapters = await asyncio.wait_for(
+                    provider.list_chapters(manga_id, selected_language), timeout=35
+                )
             except Exception as exc:
                 exc.add_note(PRIMARY_SOURCE_FAILURE_NOTE)
                 self.database.record_primary_source_result(

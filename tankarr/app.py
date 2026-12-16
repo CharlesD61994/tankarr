@@ -4438,8 +4438,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ) from exc
 
     @app.post("/api/manga/{manga_id}/refresh")
-    async def refresh_manga(manga_id: str):
+    async def refresh_manga(manga_id: str, quick: bool = False):
         try:
+            if quick:
+                return await monitor.refresh_one(manga_id, quick=True)
             return await monitor.refresh_one(manga_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Manga not found") from exc
@@ -6172,6 +6174,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             for source in sources:
                 await source.aclose()
+
+    @app.patch("/api/manga/{manga_id}/mapped-chapters/{chapter}/monitored")
+    async def set_mapped_chapter_monitored(
+        manga_id: str, chapter: str, request: MonitorChapterRequest
+    ):
+        try:
+            service.assert_mutations_allowed(db_only=True)
+            updated = await asyncio.to_thread(
+                database.set_mapped_chapter_monitored, manga_id, chapter, request.monitored
+            )
+            return {"chapter_id": chapter, "releases_updated": updated}
+        except KeyError as exc:
+            raise HTTPException(404, "Series not found") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except RecoveryBlocked as exc:
+            raise HTTPException(503, str(exc)) from exc
 
     @app.patch("/api/manga/{manga_id}/chapters/{chapter_id}/monitored")
     async def set_chapter_monitored(

@@ -2346,9 +2346,10 @@ class ReleaseMonitor:
                 "monitor_mode_before": manga["monitor_mode"],
                 "seen": 0,
                 "new_chapter_ids": [],
+                "primary_error": f"{manga.get('provider') or 'Primary source'}: {type(exc).__name__}",
             }
 
-    async def refresh_one(self, manga_id: str) -> dict[str, Any]:
+    async def refresh_one(self, manga_id: str, *, quick: bool = False) -> dict[str, Any]:
         manga = self.database.get_manga(manga_id)
         was_initialized = manga["monitor_initialized"]
         result = await self._refresh_primary_source(
@@ -2369,6 +2370,19 @@ class ReleaseMonitor:
                 )
             )
             result["release_sources"] = mapped["sources"]
+        if quick:
+            errors = [str(result["primary_error"])] if result.get("primary_error") else []
+            errors.extend(
+                f"{row.get('label') or row.get('provider')}: {row.get('error') or row.get('state')}"
+                for row in result.get("release_sources", [])
+                if row.get("state") in {"error", "cooldown", "refused", "unavailable"}
+            )
+            return {
+                "manga_id": manga_id, "language": manga["preferred_language"],
+                "seen": result["seen"], "new": len(result["new_chapter_ids"]),
+                "queued": 0, "pages_counted": 0, "baseline": not was_initialized,
+                "errors": errors,
+            }
         if "mapped-ranges" in (result.get("reclassified_providers") or []):
             # Files just recognised as the books: the loose chapters they
             # replace go now, not at the next six-hourly pass.

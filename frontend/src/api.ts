@@ -449,9 +449,9 @@ export const api = {
         body: JSON.stringify({ chapter, volume }),
       },
     ),
-  refreshManga: (id: string) =>
-    request<{ seen: number; new: number; queued: number; language: string }>(
-      `/api/manga/${encodeURIComponent(id)}/refresh`,
+  refreshManga: (id: string, quick = false) =>
+    request<{ seen: number; new: number; queued: number; language: string; errors?: string[] }>(
+      `/api/manga/${encodeURIComponent(id)}/refresh${quick ? "?quick=true" : ""}`,
       { method: "POST" },
     ),
   refreshMetadata: (id: string) =>
@@ -684,6 +684,11 @@ export const api = {
   setChapterMonitored: (mangaId: string, chapterId: string, monitored: boolean) =>
     request<{ chapter_id: string; releases_updated: number }>(
       `/api/manga/${encodeURIComponent(mangaId)}/chapters/${encodeURIComponent(chapterId)}/monitored`,
+      { method: "PATCH", body: JSON.stringify({ monitored }) },
+    ),
+  setMappedChapterMonitored: (mangaId: string, chapter: string, monitored: boolean) =>
+    request<{ chapter_id: string; releases_updated: number }>(
+      `/api/manga/${encodeURIComponent(mangaId)}/mapped-chapters/${encodeURIComponent(chapter)}/monitored`,
       { method: "PATCH", body: JSON.stringify({ monitored }) },
     ),
   setVolumeMonitoring: (

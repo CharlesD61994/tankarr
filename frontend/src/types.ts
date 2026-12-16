@@ -1727,7 +1727,7 @@ export type TorrentContents = {
 };
 
 export type SeriesUnitFile = LibraryArrival & { id: string; title: string; provider: string; source_name: string | null; language: string; pages: number | null; library_path: string | null; library_sha256?: string | null };
-export type SeriesUnitChapter = ChapterSlot & { files: SeriesUnitFile[]; open_release_id: string | null; pages: number | null; missing: boolean; content_verdict?: "inside" | "outside" | "ambiguous" };
+export type SeriesUnitChapter = ChapterSlot & { files: SeriesUnitFile[]; open_release_id: string | null; pages: number | null; missing: boolean; operator_selectable?: boolean; content_verdict?: "inside" | "outside" | "ambiguous" };
 export type SeriesBookGroup = {
   key: string; volume: string; expected: boolean; owned: boolean; monitored: boolean; ignored: boolean;
   volume_monitor_state: VolumeMonitorState; status: "owned" | "covered_by_chapters" | "missing" | "unmapped";

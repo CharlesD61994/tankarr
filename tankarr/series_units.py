@@ -136,6 +136,14 @@ def build_series_units(
 
     webtoon = _is_webtoon(metadata)
     entries = effective_entries(edition_entries(chapter_map, metadata))
+    operator_owners: dict[str, set[str]] = defaultdict(set)
+    for entry in entries:
+        if entry.source == "operator" and entry.exact and len(entry.volumes) == 1:
+            for value in entry.chapters:
+                label = canonical_label(value)
+                if label is not None:
+                    operator_owners[label].add(entry.volumes[0])
+    chapter_choices = manga.get("_chapter_monitor_choices") or {}
     edition_limit = effective_edition_book_count(manga) or managed_volume_count(
         metadata
     )
@@ -475,10 +483,14 @@ def build_series_units(
                 bool(release.get("monitored")) for release in slot["releases"]
             )
         ignored = monitor_state == "ignored" or (marked_current and not downloaded)
+        operator_selectable = label is not None and len(operator_owners.get(label, set())) == 1
+        if operator_selectable and label in chapter_choices:
+            monitored = bool(chapter_choices[label])
         if monitor_state == "monitored":
             monitored = True
         if ignored:
             monitored = False
+        slot["operator_selectable"] = operator_selectable
         # The index already lets explicit boundaries cover a chapter in a
         # hand-imported book (Moonlight Mile: 24 books built by hand, an
         # operator map, every chapter "missing" all the same). That verdict
@@ -766,6 +778,7 @@ def load_series_units(
             row["volume_key"]: row["state"]
             for row in database.list_volume_monitor_overrides(manga_id)
         }
+        manga["_chapter_monitor_choices"] = database.chapter_monitor_choices(manga_id, manga["preferred_language"])
         units = build_series_units(
             manga, manga.get("metadata"), releases, entries, overrides
         )

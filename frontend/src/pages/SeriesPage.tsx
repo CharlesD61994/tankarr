@@ -235,6 +235,7 @@ export default function SeriesPage({ id }: { id: string }) {
   const [searchMissingRunning, setSearchMissingRunning] = useState(false);
   const [automaticSearchKey, setAutomaticSearchKey] = useState<string | null>(null);
   const [metadataRefreshing, setMetadataRefreshing] = useState(false);
+  const [sourcesRefreshing, setSourcesRefreshing] = useState(false);
   const [metadataRefreshNotice, setMetadataRefreshNotice] = useState<MetadataRefreshNotice | null>(null);
   const [descriptionOpen, setDescriptionOpen] = useState(false);
   const [fileDeletion, setFileDeletion] = useState<FileDeletionTarget | null>(null);
@@ -539,8 +540,21 @@ export default function SeriesPage({ id }: { id: string }) {
     }
   }
 
+  async function refreshSources(mangaId: string) {
+    setSourcesRefreshing(true);
+    try {
+      const result = await api.refreshManga(mangaId, true);
+      const message = t("Refreshed: {found} new releases, {queued} queued.", { found: result.new, queued: result.queued });
+      notify(result.errors?.length ? "info" : "success", [message, ...(result.errors ?? [])].join(" · "));
+      await load(true);
+    } catch (caught) {
+      notify("error", t("Source refresh failed: {error}", { error: String(caught) }));
+    } finally {
+      setSourcesRefreshing(false);
+    }
+  }
+
   async function refreshMetadata(mangaId: string) {
-    setBusy(true);
     setMetadataRefreshing(true);
     setMetadataRefreshNotice({
       kind: "info",
@@ -593,7 +607,6 @@ export default function SeriesPage({ id }: { id: string }) {
       notify("error", text);
     } finally {
       setMetadataRefreshing(false);
-      setBusy(false);
     }
   }
 
@@ -850,22 +863,22 @@ export default function SeriesPage({ id }: { id: string }) {
               <button
                 type="button"
                 className="btn"
-                disabled={busy}
-                aria-busy={metadataRefreshing}
-                title={t("Re-check every download source for new releases and reload the catalogue metadata (cover, description, counts). Never downloads by itself.")}
-                onClick={() =>
-                  void run(
-                    async () => {
-                      const result = await api.refreshManga(manga.id);
-                      await refreshMetadata(manga.id);
-                      return result;
-                    },
-                    (result) => t("Refreshed: {found} new releases, {queued} queued.", { found: result.new, queued: result.queued }),
-                  )
-                }
+                disabled={busy || sourcesRefreshing}
+                aria-busy={sourcesRefreshing}
+                title={t("Refresh chapter sources without rewriting library metadata")}
+                onClick={() => void refreshSources(manga.id)}
               >
-                <Icon name="refresh" /> {metadataRefreshing ? t("Refreshing…") : t("Refresh")}
+                <Icon name="refresh" /> {sourcesRefreshing ? t("Refreshing…") : t("Refresh")}
               </button>
+              <details className="row-menu">
+                <summary className="btn" aria-label={t("More refresh options")}><Icon name="more" /></summary>
+                <div className="row-menu-panel">
+                  <button type="button" className="row-menu-item" disabled={metadataRefreshing}
+                    onClick={() => void refreshMetadata(manga.id)}>
+                    <Icon name="refresh" /> {metadataRefreshing ? t("Refreshing metadata…") : t("Refresh Metadata")}
+                  </button>
+                </div>
+              </details>
               <button
                 type="button"
                 className="btn"
@@ -1016,7 +1029,11 @@ export default function SeriesPage({ id }: { id: string }) {
             automaticSearching={automaticSearchKey === chapter.key}
             onAutomaticSearch={() => void searchOneMissing(chapter)}
             onDeleteFile={(release) => setFileDeletion({ kind: "chapter", chapter: release })}
-            onToggleMonitored={(chapterId, monitored) => void run(() => api.setChapterMonitored(manga.id, chapterId, monitored))}
+            onToggleMonitored={(chapterId, monitored) => {
+              void run(() => chapter.operator_selectable && chapter.chapter !== null
+                ? api.setMappedChapterMonitored(manga.id, chapter.chapter, monitored)
+                : api.setChapterMonitored(manga.id, chapterId, monitored));
+            }}
             onInteractiveSearch={() => setChapterSearch({ key: chapter.key, chapter: chapter.chapter, volume: chapter.volume })}
           />;
         })}
@@ -2059,17 +2076,17 @@ function ChapterRows({
           <button
             type="button"
             className={`monitor-toggle ${monitored ? "on" : ""}`}
-            disabled={busy || !shown || chapter.ignored}
+            disabled={busy || (!shown && !chapter.operator_selectable) || chapter.ignored}
             title={
               chapter.ignored
                 ? t("This volume is ignored; return it to Automatic or Monitored first")
-                : shown
+                : shown || chapter.operator_selectable
                 ? monitored
                   ? t("Monitored — click to unmonitor")
                   : t("Unmonitored — click to monitor")
                 : t("Monitoring follows the series profile until a release is indexed")
             }
-            onClick={() => shown && onToggleMonitored(shown.id, !monitored)}
+            onClick={() => (shown || chapter.operator_selectable) && onToggleMonitored(shown?.id ?? "", !monitored)}
           >
             <Icon name="bookmark" size={15} />
           </button>

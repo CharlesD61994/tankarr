@@ -580,6 +580,14 @@ CREATE TABLE IF NOT EXISTS volume_monitor_override (
     PRIMARY KEY (manga_id, volume_key)
 );
 
+CREATE TABLE IF NOT EXISTS chapter_monitor_choice (
+    manga_id TEXT NOT NULL REFERENCES manga(id) ON DELETE CASCADE,
+    language TEXT NOT NULL,
+    chapter_key TEXT NOT NULL,
+    monitored INTEGER NOT NULL CHECK(monitored IN (0, 1)),
+    PRIMARY KEY (manga_id, language, chapter_key)
+);
+
 CREATE TABLE IF NOT EXISTS wanted_search_state (
     manga_id TEXT PRIMARY KEY REFERENCES manga(id) ON DELETE CASCADE,
     last_search_at TEXT,
@@ -2965,6 +2973,7 @@ class Database:
                 """,
                 updates,
             )
+        self._apply_chapter_monitor_choices(connection, manga_id)
         return dict(counts)
 
     @staticmethod
@@ -3891,6 +3900,9 @@ class Database:
             if cursor.rowcount != 1:
                 raise KeyError(manga_id)
             connection.execute(
+                "DELETE FROM chapter_monitor_choice WHERE manga_id=?", (manga_id,)
+            )
+            connection.execute(
                 "UPDATE chapter_release SET monitored=?, updated_at=? WHERE manga_id=?",
                 (int(monitor_existing), now, manga_id),
             )
@@ -4764,6 +4776,69 @@ class Database:
                 ids,
             )
         return cursor.rowcount
+
+    def _operator_chapter_labels(self, connection: sqlite3.Connection, manga_id: str) -> set[str]:
+        owners: dict[str, set[str]] = defaultdict(set)
+        for entry in self._chapter_map_connection(connection, manga_id, raw=True):
+            if entry.source != "operator" or not entry.exact or len(entry.volumes) != 1:
+                continue
+            for value in entry.chapters:
+                label = canonical_number(value)
+                if label is not None:
+                    owners[label].add(entry.volumes[0])
+        return {label for label, volumes in owners.items() if len(volumes) == 1}
+
+    def chapter_monitor_choices(self, manga_id: str, language: str) -> dict[str, bool]:
+        with self.connect() as connection:
+            return {
+                str(row["chapter_key"]): bool(row["monitored"])
+                for row in connection.execute(
+                    "SELECT chapter_key, monitored FROM chapter_monitor_choice WHERE manga_id=? AND language=?",
+                    (manga_id, language),
+                )
+            }
+
+    def _apply_chapter_monitor_choices(self, connection: sqlite3.Connection, manga_id: str) -> int:
+        choices = {
+            (row["language"], row["chapter_key"]): int(row["monitored"])
+            for row in connection.execute(
+                "SELECT language, chapter_key, monitored FROM chapter_monitor_choice WHERE manga_id=?",
+                (manga_id,),
+            )
+        }
+        if not choices:
+            return 0
+        labels = self._operator_chapter_labels(connection, manga_id)
+        updates = []
+        for row in connection.execute(
+            "SELECT id, language, chapter, monitored FROM chapter_release WHERE manga_id=? AND release_unit='chapter' AND numbering_status='mapped'",
+            (manga_id,),
+        ):
+            label = canonical_number(row["chapter"])
+            choice = choices.get((row["language"], label))
+            if label in labels and choice is not None and choice != row["monitored"]:
+                updates.append((choice, utc_now(), row["id"]))
+        connection.executemany("UPDATE chapter_release SET monitored=?, updated_at=? WHERE id=?", updates)
+        return len(updates)
+
+    def set_mapped_chapter_monitored(self, manga_id: str, chapter: str, monitored: bool) -> int:
+        label = canonical_number(chapter)
+        with self.write_snapshot():
+            with self.connect() as connection:
+                manga = connection.execute("SELECT preferred_language FROM manga WHERE id=?", (manga_id,)).fetchone()
+                if manga is None:
+                    raise KeyError(manga_id)
+                if label is None or label not in self._operator_chapter_labels(connection, manga_id):
+                    raise ValueError("Chapter is not uniquely defined by the saved book boundaries")
+                connection.execute(
+                    "INSERT INTO chapter_monitor_choice (manga_id, language, chapter_key, monitored) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(manga_id, language, chapter_key) DO UPDATE SET monitored=excluded.monitored",
+                    (manga_id, manga["preferred_language"], label, int(monitored)),
+                )
+                updated = self._apply_chapter_monitor_choices(connection, manga_id)
+                # Also invalidate series/library snapshots for a choice with no release yet.
+                connection.execute("UPDATE manga SET updated_at=? WHERE id=?", (utc_now(), manga_id))
+                return updated
 
     def set_chapter_monitored(self, chapter_id: str, monitored: bool) -> int:
         """Toggle monitoring for every release of one logical chapter."""

@@ -394,9 +394,12 @@ class ReleaseSourceManager:
         ) -> tuple[list[dict[str, Any]] | None, Exception | None]:
             async with semaphore:
                 try:
-                    chapters = await provider.list_chapters(
-                        str(mapping["provider_manga_id"]), fetch_language
+                    chapters = await asyncio.wait_for(
+                        provider.list_chapters(str(mapping["provider_manga_id"]), fetch_language),
+                        timeout=35,
                     )
+                except TimeoutError:
+                    return None, TimeoutError("Source did not respond within 35 seconds")
                 except Exception as exc:  # noqa: BLE001 - recorded below
                     return None, exc
                 return chapters, None
