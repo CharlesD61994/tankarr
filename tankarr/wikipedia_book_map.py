@@ -97,6 +97,13 @@ def chapter_labels(text, series_title):
     # as chapter 1, colliding with the actual chapter 1 later in the work.
     if numbered_prologue(text) is not None or re.match(r"^(?:chapter\s+)?0[A-Za-z]\b", text, re.I):
         return []
+    # French tables can write "Chapitre 1 - Title" or "001 Title".
+    # The initial prefixed sequence is kept numeric unless an actual reset
+    # to 001 proves that a separate prefix exists (see inference below).
+    prefixed = re.match(r"^(?:chapitre|chapter)\s+(\d{1,5})\s+[-–—]\s+\S", text, re.I)
+    bare = re.match(r"^(\d{3,5})\s+\S", text)
+    if prefixed or bare:
+        return [canonical_label((prefixed or bare).group(1))]
     prefix = rf"(?:{re.escape(series_title)}|chapters?|chapitres?|episodes?|épisodes?)\s*"
     # A range is accepted only with a clear separator before the chapter
     # title. Numbers inside a title are never treated as chapter labels.
@@ -138,6 +145,31 @@ def infer_initial_prologues(books, unresolved, details):
     chapter explicitly numbered 1. Never infer a prologue after the first
     numbered chapter, nor silently convert a numbered decimal into one.
     """
+    # Some lists explicitly number the opening stories in a different
+    # namespace, then restart with 001. Reclassify only a complete initial
+    # 1..N prefix, followed by an explicit restart, with no missing books.
+    ordered = sorted(details, key=lambda e: (int(e["volume"]), e["position"]))
+    prefixed = []
+    for entry in ordered:
+        m = re.match(r"^(?:chapitre|chapter)\s+(\d{1,5})\s+[-–—]\s+\S", entry["description"], re.I)
+        if not m or int(m.group(1)) != len(prefixed) + 1:
+            break
+        prefixed.append(entry)
+    if (
+        prefixed and len(prefixed) < len(ordered)
+        and ordered[len(prefixed)]["label"] == "1"
+        and re.match(r"^0+1(?:\s|[.:])", ordered[len(prefixed)]["description"])
+        and prefixed[0]["volume"] == "1"
+        and len(prefixed) <= 1000
+        and all(str(n) in books for n in range(1, int(ordered[len(prefixed)]["volume"]) + 1))
+        and not any(int(e["volume"]) <= int(prefixed[-1]["volume"]) and (int(e["volume"]) < int(prefixed[-1]["volume"]) or e["position"] <= prefixed[-1]["position"]) for e in unresolved)
+    ):
+        for ordinal, entry in enumerate(prefixed, 1):
+            label = f"prologue:{ordinal}"
+            books[entry["volume"]][entry["position"]] = label
+            entry["label"] = label
+        return [dict(entry) for entry in prefixed]
+
     first = next((v for v in sorted(books, key=int) if books[v]), None)
     if first is None or books[first][0] != "1":
         return []
@@ -151,11 +183,24 @@ def infer_initial_prologues(books, unresolved, details):
         return []
     if any(not any(entry["volume"] == v for entry in candidates) for v in prefix[:-1]):
         return []
-    if len(candidates) > 1000:
+    # English lists may group multiple unnumbered episodes into one
+    # quoted title, e.g. a title ending "(2–6)". Count the explicit range
+    # only inside the opening prefix; never parse the suffix as a number.
+    expanded = []
+    for entry in candidates:
+        grouped = re.match(r'^["“«][^"”»]*\((\d{1,3})\s*[–—-]\s*(\d{1,3})\)["”»]', entry["description"])
+        if grouped:
+            lo, hi = map(int, grouped.groups())
+            if not 1 <= lo <= hi or hi - lo > 30:
+                return []
+            expanded.extend({**entry, "part": part} for part in range(lo, hi + 1))
+        else:
+            expanded.append(entry)
+    if len(expanded) > 1000:
         raise ValueError("Too many unnumbered initial chapters")
     # Explicitly printed prologue ordinals / 0A aliases must agree with
     # the inferred order, if present. Ambiguity remains visible.
-    for ordinal, entry in enumerate(candidates, 1):
+    for ordinal, entry in enumerate(expanded, 1):
         explicit = numbered_prologue(entry["description"])
         alias = re.match(r"^(?:chapter\s+)?0([a-z])\b", entry["description"], re.I)
         if alias and explicit is None:
@@ -163,7 +208,7 @@ def infer_initial_prologues(books, unresolved, details):
         if explicit is not None and explicit != ordinal:
             return []
     added = []
-    for ordinal, entry in enumerate(candidates, 1):
+    for ordinal, entry in enumerate(expanded, 1):
         label = f"prologue:{ordinal}"
         added.append({**entry, "label": label})
     for v in prefix:
