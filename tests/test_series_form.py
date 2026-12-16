@@ -995,3 +995,48 @@ def test_specific_scrolling_format_still_overrides_broad_manga_kind(signal):
         series_form({"status": "ended"}, {"content_kind": "manga", **signal}, 13)[0]
         == "chapters"
     )
+
+
+@pytest.mark.parametrize("status", ["ongoing", "continuing", "publishing", "releasing"])
+@pytest.mark.parametrize("downloaded", [False, True])
+def test_running_confirmed_books_keep_loose_chapters_and_never_estimate(status, downloaded):
+    # A confirmed printed book remains valid while the series continues,
+    # regardless of whether the chapter files are present.
+    preludes = [slot(f"prologue:{n}", downloaded=downloaded) for n in range(1, 4)]
+    first = book("1", preludes, rng={"first": "prologue:1", "last": "prologue:3"})
+    first.update(map_sources=["operator"], can_assemble=downloaded)
+    second = book("2", [slot("1", downloaded=downloaded)], rng={"first": "1", "last": "1"})
+    second.update(map_sources=["operator"], can_assemble=downloaded)
+    # A catalogue count may suggest a third volume, but its contents are
+    # unknown. Even a downloaded tail must not be distributed into it.
+    unknown = book("3")
+    tail = [slot("2", downloaded=downloaded), slot("3", downloaded=False)]
+    result = apply_series_form(
+        units([first, second, unknown], tail, expected_books=3, expected_chapters=6),
+        {"status": status}, None, exact_sources=["operator"],
+    )
+    assert result["form"] == "volumes"
+    assert result["form_reason"] == "running series: confirmed books + unassigned chapters"
+    assert [b["volume"] for b in result["books"]] == ["1", "2"]
+    assert [c["chapter"] for c in result["books"][0]["chapters"]] == [
+        "prologue:1", "prologue:2", "prologue:3"
+    ]
+    assert [c["chapter"] for c in result["unassigned_chapters"]] == ["2", "3"]
+    assert result["books"][0]["can_assemble"] is downloaded
+    assert result["books"][0]["plan_state"] == (PLAN_ASSEMBLE if downloaded else PLAN_MISSING)
+    assert not any(b["estimated"] for b in result["books"])
+
+
+def test_running_partial_confirmed_map_moves_unconfirmed_group_rows_to_tail():
+    known = book("1", [slot("1", downloaded=False)], rng={"first": "1", "last": "1"})
+    known["map_sources"] = ["ocr"]
+    unconfirmed = book("2", [slot("2", downloaded=True)], rng={"first": "2", "last": "2"})
+    unconfirmed["map_sources"] = ["source_tags"]
+    result = apply_series_form(
+        units([known, unconfirmed], [slot("3", downloaded=False)]),
+        {"status": "ongoing", "series_unit_override": "chapters"}, None,
+        exact_sources=["ocr"],
+    )
+    assert result["form"] == "volumes"
+    assert [b["volume"] for b in result["books"]] == ["1"]
+    assert [c["chapter"] for c in result["unassigned_chapters"]] == ["2", "3"]
