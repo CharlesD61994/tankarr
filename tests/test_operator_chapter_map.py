@@ -367,3 +367,4 @@ def test_verified_map_round_trip_and_catalogue_refresh(mapped_series):
         response = reopened.get(URL)
         assert response.headers["cache-control"] == "no-store"
         assert response.json()["boundaries"] == expected
+        assert response.json()["saved_last_chapter"] == "10"
