@@ -410,3 +410,46 @@ def test_catalogue_count_does_not_silently_extend_new_map(mapped_series):
     assert client.put(URL, params={"dry_run": "true"}, json=BOUNDARIES).status_code == 422
     result = save(client, {**BOUNDARIES, "last_chapter": "10"})
     assert result["saved_last_chapter"] == "10"
+
+
+
+def test_prologue_book_map_roundtrip(mapped_series):
+    from tankarr.chapter_map import ordered_book_chapters, coverage_for_chapter
+    from tankarr.assembly_provenance import assembly_provenance
+
+    database, _service, client = mapped_series
+    books = [
+        {"volume": "1", "chapters": ["prologue:1", "prologue:2"]},
+        {"volume": "2", "chapters": ["prologue:3", "1", "205.5"]},
+    ]
+    assert save(client, {"books": books, "mode": "replace"})["books"] == books
+    assert client.get(URL).json()["books"] == books
+    assert client.get(URL).json()["requires_exact_map"]
+    entries = database.chapter_map("manga-1")
+    assert ordered_book_chapters(entries, "2") == ["prologue:3", "1", "205.5"]
+    assert coverage_for_chapter("prologue:1", entries, {"1"}).covered
+    assert not coverage_for_chapter("1", entries, {"1"}).covered
+    proof = {"version": 1, "chapter_ids": ["a", "b"], "chapters": ["prologue:1", "prologue:2"], "volume": "1", "sources": ["test"], "notes": "test"}
+    assert assembly_provenance(proof)["chapters"] == proof["chapters"]
+
+
+def test_prologue_selection_uses_confirmed_identity_not_decimal():
+    from tankarr.chapter_map import entries_from_exact_books
+    from tankarr.chapter_mapping import canonical_decimal_labels
+    from tankarr.numbering_reconciliation import reconcile_numbering
+    from tankarr.series_unit import normalize_chapter_releases
+
+    entries = entries_from_exact_books([{"volume": "1", "chapters": ["prologue:1", "1", "205.5"]}])
+    releases = [
+        {"id": "p", "provider": "test", "source_chapter": "1", "title": "Prologue 1", "release_unit": "chapter"},
+        {"id": "c", "provider": "test", "source_chapter": "1", "title": "Chapter 1", "release_unit": "chapter"},
+        {"id": "d", "provider": "test", "source_chapter": "205.5", "title": "Chapter 205.5", "release_unit": "chapter"},
+    ]
+    labels = canonical_decimal_labels(entries, releases)
+    decisions = reconcile_numbering(releases, canonical_labels=labels)
+    assert decisions["p"]["canonical_chapter"] == "prologue:1"
+    assert decisions["c"]["canonical_chapter"] == "1"
+    assert decisions["d"]["canonical_chapter"] == "205.5"
+    mapped = [{**row, **decisions[row["id"]], "chapter": decisions[row["id"]]["canonical_chapter"]} for row in releases]
+    kept, _ = normalize_chapter_releases(mapped, labels)
+    assert {row["id"] for row in kept} == {"p", "c", "d"}
