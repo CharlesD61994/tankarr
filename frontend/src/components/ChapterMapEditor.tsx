@@ -80,6 +80,10 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
   const [rows, setRows] = useState<ChapterMapBoundary[]>([]);
   const [lastChapter, setLastChapter] = useState("");
   const [exactDraft, setExactDraft] = useState<string | null>(null);
+  const [wikiResult, setWikiResult] = useState<import("../types").WikipediaBookMap | null>(null);
+  const [wikiArticle, setWikiArticle] = useState("");
+  const [wikiLanguage, setWikiLanguage] = useState("en");
+  const [wikiBusy, setWikiBusy] = useState(false);
   const [fromSuggestions, setFromSuggestions] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState<"load" | "preview" | "save" | null>("load");
@@ -106,6 +110,8 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
       const result = await api.chapterMap(mangaId, controller.signal);
       if (current !== version.current) return;
       setSaved(result);
+      setWikiResult(null);
+      setWikiBusy(false);
       setLastChapter("");
       setExactDraft(result.requires_exact_map && result.books ? JSON.stringify({books: result.books}, null, 2) : null);
       setRows(result.boundaries.length ? result.boundaries : result.suggestions);
@@ -123,9 +129,27 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
   const edit = (next: ChapterMapBoundary[]) => {
     invalidate();
     setRows(next);
+    setWikiBusy(false);
     setPreview(null);
     setError(null);
     setBusy(null);
+  };
+
+  const findBookStructure = async () => {
+    const current = invalidate();
+    const controller = new AbortController();
+    request.current = controller;
+    setError(null);
+    setWikiResult(null);
+    setWikiBusy(true);
+    try {
+      const result = await api.findWikipediaBookMap(mangaId, wikiArticle.trim() || undefined, wikiLanguage, controller.signal);
+      if (current === version.current) setWikiResult(result);
+    } catch (caught) {
+      if (current === version.current) setError(String(caught));
+    } finally {
+      if (current === version.current) setWikiBusy(false);
+    }
   };
 
   const previewChanges = async (kind: Preview["kind"]) => {
@@ -195,7 +219,7 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
     {preview ? <>
       <button type="button" className="btn" disabled={busy === "save"} onClick={() => { invalidate(); setPreview(null); setError(null); }}>{t("Edit boundaries")}</button>
       <button type="button" className={`btn ${preview.kind === "remove" ? "btn-danger" : "btn-primary"}`} disabled={busy === "save" || !preview.result.confirmation_snapshot} onClick={() => void confirm()}>{busy === "save" ? t("Saving…") : preview.kind === "remove" ? t("Confirm removal") : t("Confirm and save boundaries")}</button>
-    </> : saved ? <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => void previewChanges("save")}>{busy === "preview" ? t("Previewing…") : t("Preview changes")}</button> : null}
+    </> : saved ? <button type="button" className="btn btn-primary" disabled={busy !== null || wikiBusy} onClick={() => void previewChanges("save")}>{busy === "preview" ? t("Previewing…") : t("Preview changes")}</button> : null}
   </>}>
     <p><strong>{title}</strong></p>
     <p>{t("Enter the first chapter in each book. A book ends before the next book starts; the last book ends at the last known canonical chapter. Decimal chapters such as 55.5 are preserved.")}</p>
@@ -229,6 +253,32 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
         </tbody></table></div>
         {!rows.length ? <p className="muted">{t("No boundaries in this draft. Add the books you can verify.")}</p> : null}
         </>}
+        <section style={{display: "grid", gap: "0.65rem", marginTop: "1rem"}}>
+          <button type="button" className="btn" disabled={busy !== null || wikiBusy} onClick={() => void findBookStructure()}>{wikiBusy ? t("Searching Wikipedia…") : t("Find book structure on Wikipedia")}</button>
+          <details>
+            <summary>{t("Use a specific Wikipedia article (optional)")}</summary>
+            <label>{t("Article title")}<input className="input" value={wikiArticle} onChange={event => setWikiArticle(event.target.value)} maxLength={240} placeholder="List of manga chapters" /></label>
+            <label>{t("Wikipedia language")}<select className="input" value={wikiLanguage} onChange={event => setWikiLanguage(event.target.value)}><option value="en">English</option><option value="fr">Français</option></select></label>
+          </details>
+          {wikiResult ? <div className="banner banner-info" style={{display: "block", overflowWrap: "anywhere"}}>
+            <p><strong>{t("Wikipedia book structure")}</strong> · {wikiResult.books.length} {t("books")}</p>
+            <p><a href={wikiResult.url} target="_blank" rel="noreferrer">{wikiResult.article}</a> ({wikiResult.language})</p>
+            {wikiResult.warnings.map((warning, i) => <p key={i}>{warning}</p>)}
+            <details><summary>{t("Review extracted chapters")}</summary>
+              {wikiResult.books.map(book => <p key={book.volume}><strong>{t("Book")} {book.volume}:</strong> {book.chapters.join(", ")}</p>)}
+            </details>
+            {wikiResult.unresolved.length ? <details><summary>{t("Unrecognized entries")} ({wikiResult.unresolved_count})</summary>
+              {wikiResult.unresolved.map((item, i) => <p key={i}>{t("Book")} {item.volume}: {item.description}</p>)}
+            </details> : null}
+            <button type="button" className="btn btn-primary" disabled={!wikiResult.can_import || busy !== null || wikiBusy} onClick={() => {
+              try {
+                const books = exactBooks(wikiResult.books);
+                edit([]); setExactDraft(JSON.stringify({books}, null, 2)); setLastChapter(""); setFromSuggestions(false);
+              } catch (caught) {setError(String(caught));}
+            }}>{t("Use as exact book map draft")}</button>
+            {!wikiResult.can_import ? <p>{t("This result is incomplete or conflicts with the selected edition. No map has been imported.")}</p> : null}
+          </div> : null}
+        </section>
         <div className="toolbar-group">
           <label className="btn">{t("Import map JSON")}
             <input type="file" accept="application/json,.json" hidden onChange={async event => {
