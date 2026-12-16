@@ -624,10 +624,12 @@ export const api = {
     language: string,
     expectedDownloadedCount: number,
     expectedChapterIds: string[],
+    booksOnly = false,
   ) => {
     const parameters = new URLSearchParams({
       language,
       expected_downloaded_count: String(expectedDownloadedCount),
+      ...(booksOnly ? { books_only: "true" } : {}),
     });
     [...expectedChapterIds].sort().forEach((chapterId) => parameters.append("expected_chapter_id", chapterId));
     return request<DeleteResult>(

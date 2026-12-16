@@ -3497,6 +3497,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         language: str | None = Query(default=None, min_length=2, max_length=16),
         expected_downloaded_count: int | None = Query(default=None, ge=0),
         expected_chapter_id: list[str] | None = Query(default=None),
+        books_only: bool = False,
     ):
         try:
             return await service.delete_volume_files(
@@ -3505,6 +3506,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 language,
                 expected_downloaded_count,
                 expected_chapter_id,
+                books_only=books_only,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Volume not found") from exc

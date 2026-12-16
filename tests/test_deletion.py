@@ -2595,3 +2595,23 @@ async def test_pages_not_inside_the_book_veto_automatic_retirement(tmp_path: Pat
     outcome = await service.retire_redundant_chapter_files("manga-1")
     assert outcome["deleted"] == 0
     assert paths["2"].exists()
+
+
+@pytest.mark.asyncio
+async def test_delete_confirmed_book_files_preserves_loose_chapters(tmp_path: Path):
+    database, service, _ = make_service(tmp_path)
+    manga_data = manga()
+    library = tmp_path / "library"
+    book = {**chapter("book-1", "1"), "chapter": None, "release_unit": "volume", "title": "Volume 1"}
+    book_path, _ = add_downloaded_chapter(database, library, manga_data, book)
+    loose_path, _ = add_downloaded_chapter(database, library, manga_data, chapter("loose", "1"))
+    other_path, _ = add_downloaded_chapter(database, library, manga_data, {**book, "id": "book-2", "volume": "2", "title": "Volume 2"})
+    with pytest.raises(StaleVolumeDeletionError):
+        await service.delete_volume_files("manga-1", "1", "en", 1, ["loose"], books_only=True)
+    assert book_path.exists() and loose_path.exists() and other_path.exists()
+    result = await service.delete_volume_files("manga-1", "1", "en", 1, ["book-1"], books_only=True)
+    assert result["chapters_reset"] == 1
+    assert not book_path.exists()
+    assert loose_path.exists() and other_path.exists()
+    assert not database.get_chapter("book-1")["downloaded"]
+    assert database.get_chapter("loose")["downloaded"]

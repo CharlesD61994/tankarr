@@ -78,7 +78,7 @@ type MetadataRefreshNotice = {
 
 type FileDeletionTarget =
   | { kind: "chapter"; chapter: Chapter }
-  | { kind: "volume"; volume: string; language: string; chapters: Chapter[] }
+  | { kind: "volume"; volume: string; language: string; chapters: Pick<Chapter, "id" | "library_path">[] }
   | { kind: "duplicates"; chapters: Chapter[]; volume: string };
 
 const ACTIVE_JOB_STATUSES = new Set(["queued", "running", "downloading", "packaging", "importing"]);
@@ -972,7 +972,7 @@ export default function SeriesPage({ id }: { id: string }) {
         onAutomaticSearchBook={(book, chaptersOnly) => void searchOneMissing({ key: book.key, chapter: null, volume: book.volume }, chaptersOnly)}
         onSearchBook={(book) => setChapterSearch({ key: book.key, chapter: null, volume: book.volume })}
         onDeleteBookFiles={(book) => {
-          const chapters = (manga.chapters ?? []).filter((release) => release.downloaded && release.volume === book.volume && release.language === manga.preferred_language);
+          const chapters = book.files.filter((file) => file.language === manga.preferred_language);
           if (!chapters.length) { notify("info", t("The file list changed. Refresh the series and try again.")); void load(true); return; }
           setFileDeletion({ kind: "volume", volume: book.volume, language: manga.preferred_language, chapters });
         }}
@@ -1188,6 +1188,7 @@ export default function SeriesPage({ id }: { id: string }) {
                       fileDeletion.language,
                       fileDeletion.chapters.length,
                       fileDeletion.chapters.map((chapter) => chapter.id),
+                      true,
                     ),
               (deleted) => fileDeletion.kind === "duplicates" ? {
                 kind: deleted.cleanup_errors.length ? "info" : "success",
@@ -2733,7 +2734,7 @@ export function FileDeleteModal({
           </>
         ) : (
           <>
-            {tn(target.chapters.length, "Tankarr will permanently delete the files for {count} downloaded chapter in volume {volume} ({language}).", "Tankarr will permanently delete the files for {count} downloaded chapters in volume {volume} ({language}).", { volume: target.volume, language: languageName(language) })}
+            {tn(target.chapters.length, "Tankarr will permanently delete {count} book file for volume {volume} ({language}). Separate chapter files are kept.", "Tankarr will permanently delete {count} book files for volume {volume} ({language}). Separate chapter files are kept.", { volume: target.volume, language: languageName(language) })}
           </>
         )}
       </p>

@@ -4751,14 +4751,26 @@ class TankarrService:
         language: str | None = None,
         expected_downloaded_count: int | None = None,
         expected_downloaded_chapter_ids: list[str] | None = None,
+        *,
+        books_only: bool = False,
     ) -> dict[str, Any]:
         async with self._mutation_lock:
             self.assert_mutations_allowed()
             manga = self.database.get_manga(manga_id)
             selected_language = language or manga["preferred_language"]
-            chapters = self.database.list_volume_chapters(
-                manga_id, volume, selected_language
-            )
+            if books_only:
+                number = canonical_number(volume)
+                if number is None or expected_downloaded_count is None or not expected_downloaded_chapter_ids:
+                    raise StaleVolumeDeletionError("Review and confirm the book files before deleting.")
+                chapters = [
+                    row for row in self.database.list_chapters(manga_id, selected_language)
+                    if row.get("downloaded") and is_volume_release(row)
+                    and canonical_number(row.get("volume")) == number
+                ]
+            else:
+                chapters = self.database.list_volume_chapters(
+                    manga_id, volume, selected_language
+                )
             downloaded_count = sum(bool(chapter["downloaded"]) for chapter in chapters)
             if (
                 expected_downloaded_count is not None
@@ -4791,17 +4803,26 @@ class TankarrService:
                 {chapter["id"] for chapter in chapters},
                 paths,
             )
-            self.database.assert_volume_file_deletion_ready(
-                manga_id, volume, selected_language
-            )
+            if books_only:
+                for chapter in chapters:
+                    self.database.assert_chapter_file_deletion_ready(manga_id, str(chapter["id"]))
+            else:
+                self.database.assert_volume_file_deletion_ready(
+                    manga_id, volume, selected_language
+                )
             quarantine = self._stage_library_files(paths)
             try:
-                reset = self.database.reset_volume_files(
-                    manga_id,
-                    volume,
-                    selected_language,
-                    quarantine.operation_id,
-                )
+                if books_only:
+                    reset = self.database.reset_chapter_files(
+                        manga_id, [str(row["id"]) for row in chapters], quarantine.operation_id
+                    )
+                else:
+                    reset = self.database.reset_volume_files(
+                        manga_id,
+                        volume,
+                        selected_language,
+                        quarantine.operation_id,
+                    )
             except Exception as exc:
                 self._handle_deletion_database_exception(quarantine, exc)
                 raise
