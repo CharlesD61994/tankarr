@@ -342,7 +342,7 @@ def build_series_units(
             continue
         if label not in chapter_slots:
             number = Decimal(label)
-            expected = label in canonical_decimals or (
+            expected = label in operator_owners or label in canonical_decimals or (
                 number > 0
                 and number == number.to_integral_value()
                 and (release.get("downloaded") or not is_unpublished(release))
@@ -386,7 +386,7 @@ def build_series_units(
         else set()
     )
     for label in assignments:
-        if label in excluded_extra_labels:
+        if label in excluded_extra_labels and label not in operator_owners:
             continue
         if label in chapter_slots:
             continue
@@ -572,6 +572,10 @@ def build_series_units(
         readable = _open_file(files)
         owned = bool(files)
         chapters = children[volume]
+        ordered = next((entry.chapters for entry in entries if entry.source == "operator" and entry.volumes == (volume,)), ())
+        if ordered:
+            positions = {label: index for index, label in enumerate(ordered)}
+            chapters.sort(key=lambda slot: positions.get(str(slot.get("chapter")), len(positions)))
         # The book holds what the slots say it holds: the estimate's numbers
         # past the end of the numbering are not among them, and a chapter
         # numbered past it ("60.6") is.
