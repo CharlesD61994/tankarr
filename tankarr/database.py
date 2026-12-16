@@ -3959,6 +3959,7 @@ class Database:
         include_active: bool = False,
         explain: dict[str, list[str]] | None = None,
         downloadable: Callable[[dict[str, Any]], bool] | None = None,
+        include_unmonitored: bool = False,
     ) -> list[dict[str, Any]]:
         """Explicit chapter recovery, retaining normal safety and dedupe gates."""
         return self._preferred_missing_releases(
@@ -3968,6 +3969,7 @@ class Database:
             unit_override="chapters",
             explain=explain,
             downloadable=downloadable,
+            include_unmonitored=include_unmonitored,
         )
 
     def wanted_inputs(self) -> dict[str, Any]:
@@ -4234,6 +4236,7 @@ class Database:
         unit_override: str | None = None,
         explain: dict[str, list[str]] | None = None,
         downloadable: Callable[[dict[str, Any]], bool] | None = None,
+        include_unmonitored: bool = False,
     ) -> list[dict[str, Any]]:
         def rejected(release: dict[str, Any], reason: str) -> None:
             if explain is not None:
@@ -4645,7 +4648,8 @@ class Database:
             monitored_releases = [
                 release
                 for release in releases
-                if volume_state(release) == "monitored"
+                if (include_unmonitored and bool(selected_ids) and unit_override == "chapters")
+                or volume_state(release) == "monitored"
                 or release["monitored"]
                 or (canonical_number(release.get("chapter")) or "") in canonical_labels
             ]
