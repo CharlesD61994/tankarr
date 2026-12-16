@@ -3011,6 +3011,7 @@ class Database:
         return "|".join(
             [
                 str(NUMBERING_VERSION),
+                "source-prologue-reconciliation-v1",
                 __version__,
                 os.environ.get("TANKARR_BUILD_COMMIT", ""),
                 *(str(value or "") for value in row),
