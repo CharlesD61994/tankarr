@@ -2166,6 +2166,8 @@ class TankarrService:
                 )
             if chapter["downloaded"]:
                 raise ValueError("Chapter already downloaded")
+            if getattr(self.database, "chapter_search_only", False) and is_volume_release(chapter):
+                raise ValueError("Chapter-only acquisition: whole-volume downloads are disabled")
             if replace and supersedes is None:
                 from tankarr.series_unit import is_volume_release
 

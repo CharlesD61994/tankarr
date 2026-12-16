@@ -1,5 +1,5 @@
 import { StrictMode } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../api";
 import { AppContext } from "../components";
@@ -24,45 +24,16 @@ function setup() {
 }
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
-it.each(["response", "error"])("closes a pending search immediately and ignores its late %s after reopening", async (late) => {
+it("does not expose series pack searches in chapter-only acquisition", async () => {
   const context = setup();
-  const old = deferred<TorrentSearchResponse>();
-  const current = deferred<TorrentSearchResponse>();
-  const search = vi.spyOn(api, "searchTorrents").mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
-  render(<AppContext.Provider value={context}><SeriesPage id="one" /></AppContext.Provider>);
+  const search = vi.spyOn(api, "searchTorrents").mockResolvedValue(empty);
+  const view = render(<AppContext.Provider value={context}><SeriesPage id="one" /></AppContext.Provider>);
   await screen.findByRole("heading", { name: "Series one" });
-  fireEvent.click(screen.getByRole("button", { name: "Series Pack Search" }));
-  expect(screen.getAllByRole("heading", { name: "Series Pack Search" })).toHaveLength(1);
-  const oldSignal = search.mock.calls[0][2]!;
-  fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  expect(screen.queryByRole("heading", { name: "Series Pack Search" })).toBeNull();
-  expect(oldSignal.aborted).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Series Pack Search" }));
-  await act(async () => {
-    if (late === "error") old.reject(new Error("Old search failed"));
-    else old.resolve({ ...empty, errors: [{ provider: "old", error: "Obsolete error" }] });
-  });
-  expect(context.notify).not.toHaveBeenCalled();
-  expect(screen.getAllByRole("heading", { name: "Series Pack Search" })).toHaveLength(1);
-  expect(screen.getByText("Searching the configured indexers for series and volume packs…")).toBeTruthy();
-  await act(async () => { current.resolve(empty); });
-  expect(screen.getByText("No matching torrent release was found by the configured indexers.")).toBeTruthy();
-});
-
-it("closes and aborts the old panel when navigating to another series", async () => {
-  const context = setup();
-  const old = deferred<TorrentSearchResponse>();
-  const search = vi.spyOn(api, "searchTorrents").mockReturnValue(old.promise);
-  const page = (id: string) => <AppContext.Provider value={context}><SeriesPage id={id} /></AppContext.Provider>;
-  const view = render(page("one"));
-  await screen.findByRole("heading", { name: "Series one" });
-  fireEvent.click(screen.getByRole("button", { name: "Series Pack Search" }));
-  view.rerender(page("two"));
+  expect(screen.queryByRole("button", { name: "Series Pack Search" })).toBeNull();
+  view.rerender(<AppContext.Provider value={context}><SeriesPage id="two" /></AppContext.Provider>);
   await screen.findByRole("heading", { name: "Series two" });
-  expect(search.mock.calls[0][2]!.aborted).toBe(true);
-  expect(screen.queryByRole("heading", { name: "Series Pack Search" })).toBeNull();
-  await act(async () => { old.resolve(empty); });
-  expect(search).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("button", { name: "Series Pack Search" })).toBeNull();
+  expect(search).not.toHaveBeenCalled();
 });
 
 it("restarts an aborted automatic search during StrictMode effect replay", async () => {

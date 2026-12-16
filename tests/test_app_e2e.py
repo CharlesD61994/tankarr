@@ -1683,3 +1683,61 @@ def test_book_loupe_queues_only_selected_chapters_without_whole_book_search(tmp_
     assert app.state.worker.enqueue.await_count == 2
 
     app.state.monitor._hunt_missing_volumes.assert_not_awaited()
+
+
+
+def test_chapter_only_policy_blocks_volume_jobs_and_monitor_book_hunts(tmp_path: Path):
+    import asyncio
+    import pytest
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        library_dir=tmp_path / "library",
+        monitor_enabled=False,
+        metadata_enabled=False,
+        enforce_complete_volumes=True,
+        book_upgrade_enabled=True,
+    )
+    provision_library_identity(settings)
+    app = create_app(settings)
+    database = app.state.database
+    assert database.chapter_search_only
+    assert not database.enforce_complete_volumes
+    assert not settings.book_upgrade_enabled
+    database.upsert_manga(
+        {
+            "id": "chapter-only-policy",
+            "provider": "local",
+            "title": "Chapter Only",
+            "description": "",
+            "authors": [],
+            "status": "ongoing",
+            "available_languages": ["en"],
+        },
+        "en", "all",
+    )
+    database.upsert_chapters(
+        "chapter-only-policy",
+        [{
+            "id": "policy-volume-1",
+            "provider": "local",
+            "volume": "1",
+            "chapter": None,
+            "release_unit": "volume",
+            "title": "Volume 1",
+            "language": "en",
+            "groups": [],
+            "publish_at": None,
+            "source_url": "https://example.test/volume",
+        }],
+    )
+    with pytest.raises(ValueError, match="whole-volume downloads"):
+        database.create_job("chapter-only-policy", "policy-volume-1", "en")
+    assert database.preferred_download_candidates("chapter-only-policy") == []
+    async def check_monitor():
+        assert await app.state.monitor._hunt_missing_volumes({
+            "manga": {"id": "chapter-only-policy"},
+            "chapters": [{"volume": "1"}],
+        }) == {"grabbed": [], "errors": [], "searched_volumes": []}
+        assert await app.state.monitor.upgrade_chapters_to_books() == 0
+    asyncio.run(check_monitor())

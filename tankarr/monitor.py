@@ -1457,6 +1457,10 @@ class ReleaseMonitor:
             for release in candidates:
                 if not enabled():
                     return queued
+                if getattr(self.database, "chapter_search_only", False):
+                    from tankarr.series_unit import is_volume_release
+                    if is_volume_release(release):
+                        continue
                 if beyond_chapter_limit(release, frontier):
                     continue
                 if (

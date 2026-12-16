@@ -181,6 +181,8 @@ class TranslationAcquisition:
         manga_id: str,
         languages: list[str],
     ) -> int:
+        if getattr(self.database, "chapter_search_only", False):
+            return 0
         manga = self.database.get_manga(manga_id)
         if (
             not self.manager.enabled(manga)

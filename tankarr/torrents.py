@@ -657,6 +657,8 @@ class TorrentManager:
         search_query = " ".join((query or manga["title"]).split()).strip()
         wanted_sources = set(sources or ("prowlarr", DIRECT_PROVIDER))
         if getattr(self.database, "chapter_search_only", False):
+            if search_query.casefold() != str(manga["title"]).casefold() and classify_release(title=search_query).kind in {"volume", "pack"}:
+                raise ValueError("Chapter-only acquisition: search by chapter number, not volume")
             wanted_sources.intersection_update({"prowlarr"})
         prowlarr_available = bool(
             "prowlarr" in wanted_sources

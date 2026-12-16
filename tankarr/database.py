@@ -8168,6 +8168,8 @@ class Database:
                 (job_id,),
             ).fetchone()
             if release is not None:
+                if self.chapter_search_only and is_volume_release(dict(release)):
+                    raise ValueError("Chapter-only acquisition: whole-volume downloads are disabled")
                 refusal = self._volumes_only_refusal(
                     connection, str(release["manga_id"]), release
                 )
