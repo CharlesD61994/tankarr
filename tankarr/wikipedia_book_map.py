@@ -1,7 +1,7 @@
 """Read standard collected-volume chapter lists from Wikipedia, as suggestions.
 
-Only explicit labels are extracted. This is not an edition verification or a
-source numbering correction, and never writes to the library.
+Explicit labels and initial unnumbered chapter sequences are extracted for
+review. This is not edition verification and never writes to the library.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from urllib.parse import quote
 import httpx
 
 from tankarr.chapter_map import canonical_label, prologue_index
-from tankarr.source_numbering import numbered_prologue
+from tankarr.source_numbering import prologue_ordinal
 
 MAX_PAGE_BYTES = 12_000_000
 MAX_BOOKS = 500
@@ -95,7 +95,7 @@ def chapter_labels(text, series_title):
     # Keep explicitly numbered prologues out of the ordinary numeric
     # parser. The generic prefix regex otherwise interprets "Prologue 1."
     # as chapter 1, colliding with the actual chapter 1 later in the work.
-    if numbered_prologue(text) is not None or re.match(r"^(?:chapter\s+)?0[A-Za-z]\b", text, re.I):
+    if prologue_ordinal(text) is not None:
         return []
     # French tables can write "Chapitre 1 - Title" or "001 Title".
     # The initial prefixed sequence is kept numeric unless an actual reset
@@ -201,10 +201,7 @@ def infer_initial_prologues(books, unresolved, details):
     # Explicitly printed prologue ordinals / 0A aliases must agree with
     # the inferred order, if present. Ambiguity remains visible.
     for ordinal, entry in enumerate(expanded, 1):
-        explicit = numbered_prologue(entry["description"])
-        alias = re.match(r"^(?:chapter\s+)?0([a-z])\b", entry["description"], re.I)
-        if alias and explicit is None:
-            explicit = ord(alias.group(1).lower()) - ord("a") + 1
+        explicit = prologue_ordinal(entry["description"])
         if explicit is not None and explicit != ordinal:
             return []
     added = []
@@ -583,11 +580,7 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
                 for release in releases or ():
                     if str(release.get("release_unit") or "chapter") == "volume":
                         continue
-                    ordinal = numbered_prologue(release.get("title"))
-                    if ordinal is None:
-                        source = str(release.get("source_chapter") or "")
-                        alias = re.fullmatch(r"0([a-z])", source, re.I)
-                        ordinal = ord(alias.group(1).lower()) - ord("a") + 1 if alias else prologue_index(source)
+                    ordinal = prologue_ordinal(release.get("title"), release.get("source_chapter"))
                     if ordinal:
                         ordinals.add(ordinal)
                 inferred = result["inferred_prologues"]
