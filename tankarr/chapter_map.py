@@ -186,6 +186,9 @@ def entries_from_exact_books(books: Iterable[dict[str, Any]]) -> list[MapEntry]:
             label = canonical_label(raw)
             if label is None:
                 raise ValueError("Exact map chapter labels must be signed numeric or decimal; export the source list for other numbering")
+            number = Decimal(label)
+            if number.adjusted() > 8 or number.as_tuple().exponent < -32:
+                raise ValueError("Exact map chapter exceeds supported numbering precision")
             if label in seen_chapters:
                 raise ValueError(f"Chapter {label} appears more than once in the exact map")
             seen_chapters.add(label)
