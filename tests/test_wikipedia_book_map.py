@@ -205,3 +205,64 @@ def test_english_grouped_initial_episode_titles():
 def test_numbered_prefix_without_restart_stays_numeric():
     html = "<table>" + volume(1, ["Chapitre 1 - A", "Chapitre 2 - B"]) + "</table>"
     assert parse_volume_lists(html, "Example")["books"][0]["chapters"] == ["1", "2"]
+
+
+
+def test_abbreviated_chapter_prefix_keeps_decimals():
+    assert chapter_labels("Ch. 1 : Title", "Naruto") == ["1"]
+    assert chapter_labels("Ch. 205.5 : Extra", "Naruto") == ["205.5"]
+    assert chapter_labels("Ch. -108 : Title", "Example") == ["-108"]
+
+
+def test_split_article_discovery_merges_parts_without_mixing_editions(monkeypatch):
+    import asyncio
+    import json
+    from tankarr import wikipedia_book_map as wiki
+
+    root = "Liste des chapitres de Naruto"
+    first, second = root + " (1re partie)", root + " (2e partie)"
+    titles = [root, first, second, root + " (édition deluxe)", "Liste des épisodes de Naruto"]
+
+    async def fake_get(client, url, params=None):
+        if params and params["action"] == "query":
+            return json.dumps({"query": {"search": [{"title": title} for title in titles]}}).encode()
+        if not params:
+            return b"<html></html>"
+        article = params["page"]
+        text = {
+            root: "",
+            first: "{{TomeBD|volume=1|chapitre=\n* Ch. 1 : A\n* Ch. 2 : B\n}}",
+            second: "{{TomeBD|volume=2|chapitre=\n* Ch. 3 : C\n}}",
+        }[article]
+        prop = params["prop"].split("|")[0]
+        return json.dumps({"parse": {"title": article, prop: text if prop == "wikitext" else "<html></html>"}}).encode()
+
+    monkeypatch.setattr(wiki, "_bounded_get", fake_get)
+    result = asyncio.run(wiki.find_wikipedia_book_map("NARUTO", 2))
+    assert result["can_import"]
+    assert result["books"] == [
+        {"volume": "1", "chapters": ["1", "2"]},
+        {"volume": "2", "chapters": ["3"]},
+    ]
+    assert not result["missing_volumes"]
+    assert any("Combined Wikipedia articles" in warning for warning in result["warnings"])
+
+
+def test_split_maps_with_conflicting_volume_are_not_combined():
+    import pytest
+    from tankarr.wikipedia_book_map import _merge_article_parts
+
+    first = parse_volume_lists("<table>" + volume(1, ["Ch. 1 : A"]) + "</table>", "Example")
+    other = parse_volume_lists("<table>" + volume(1, ["Ch. 2 : B"]) + "</table>", "Example")
+    with pytest.raises(ValueError, match="Conflicting book 1"):
+        _merge_article_parts([first, other])
+
+
+def test_cross_page_chapter_collision_stays_unresolved():
+    from tankarr.wikipedia_book_map import _merge_article_parts, resolve_duplicate_labels
+
+    first = parse_volume_lists("<table>" + volume(1, ["Ch. 1 : A"]) + "</table>", "Example")
+    second = parse_volume_lists("<table>" + volume(2, ["Ch. 1 : B"]) + "</table>", "Example")
+    merged = _merge_article_parts([first, second])
+    assert merged["duplicates"] == ["1"]
+    assert resolve_duplicate_labels(merged, [])["duplicates"] == ["1"]
