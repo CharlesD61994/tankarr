@@ -14,7 +14,8 @@ from urllib.parse import quote
 
 import httpx
 
-from tankarr.chapter_map import canonical_label
+from tankarr.chapter_map import canonical_label, prologue_index
+from tankarr.source_numbering import numbered_prologue
 
 MAX_PAGE_BYTES = 12_000_000
 MAX_BOOKS = 500
@@ -91,6 +92,11 @@ def _text(parts):
 
 
 def chapter_labels(text, series_title):
+    # Keep explicitly numbered prologues out of the ordinary numeric
+    # parser. The generic prefix regex otherwise interprets "Prologue 1."
+    # as chapter 1, colliding with the actual chapter 1 later in the work.
+    if numbered_prologue(text) is not None or re.match(r"^(?:chapter\s+)?0[A-Za-z]\b", text, re.I):
+        return []
     prefix = rf"(?:{re.escape(series_title)}|chapters?|chapitres?|episodes?|épisodes?)\s*"
     # A range is accepted only with a clear separator before the chapter
     # title. Numbers inside a title are never treated as chapter labels.
@@ -123,6 +129,54 @@ def chapter_labels(text, series_title):
     if not 0 <= hi - lo <= 500:
         return []
     return [str(n) for n in range(lo, hi + 1)]
+
+
+def infer_initial_prologues(books, unresolved, details):
+    """Propose namespaced identities for the initial unnumbered chapter list.
+
+    Require a continuous volume prefix from volume 1 and a first ordinary
+    chapter explicitly numbered 1. Never infer a prologue after the first
+    numbered chapter, nor silently convert a numbered decimal into one.
+    """
+    first = next((v for v in sorted(books, key=int) if books[v]), None)
+    if first is None or books[first][0] != "1":
+        return []
+    prefix = [str(n) for n in range(1, int(first) + 1)]
+    if any(v not in books for v in prefix):
+        return []
+    candidates = [entry for v in prefix for entry in unresolved if entry["volume"] == v and entry["position"] == 0]
+    # An unmistakable bonus/afterword at the start is not evidence for a
+    # prelude; leave the entire prefix unresolved rather than shifting ranks.
+    if not candidates or any(re.search(r"\b(?:bonus|omake|extra|afterword|postface|recap|advertisement|preview|publicité)\b", entry["description"], re.I) for entry in candidates):
+        return []
+    if any(not any(entry["volume"] == v for entry in candidates) for v in prefix[:-1]):
+        return []
+    if len(candidates) > 1000:
+        raise ValueError("Too many unnumbered initial chapters")
+    # Explicitly printed prologue ordinals / 0A aliases must agree with
+    # the inferred order, if present. Ambiguity remains visible.
+    for ordinal, entry in enumerate(candidates, 1):
+        explicit = numbered_prologue(entry["description"])
+        alias = re.match(r"^(?:chapter\s+)?0([a-z])\b", entry["description"], re.I)
+        if alias and explicit is None:
+            explicit = ord(alias.group(1).lower()) - ord("a") + 1
+        if explicit is not None and explicit != ordinal:
+            return []
+    added = []
+    for ordinal, entry in enumerate(candidates, 1):
+        label = f"prologue:{ordinal}"
+        added.append({**entry, "label": label})
+    for v in prefix:
+        labels = [entry["label"] for entry in added if entry["volume"] == v]
+        if not labels:
+            continue
+        for entry in details:
+            if entry["volume"] == v:
+                entry["position"] += len(labels)
+        books[v][0:0] = labels
+    for entry in candidates:
+        unresolved.remove(entry)
+    return added
 
 
 def parse_volume_lists(html, series_title):
@@ -166,7 +220,8 @@ def parse_volume_lists(html, series_title):
                     details.append({"volume": current, "position": len(books[current]), "label": label, "description": item[:250]})
                     books[current].append(label)
             else:
-                unresolved.append({"volume": current, "description": item[:250]})
+                unresolved.append({"volume": current, "position": len(books[current]), "description": item[:250]})
+    prologues = infer_initial_prologues(books, unresolved, details)
     volumes = [{"volume": v, "chapters": labels} for v, labels in books.items() if labels]
     missing = [v for v, labels in books.items() if not labels]
     labels = [label for book in volumes for label in book["chapters"]]
@@ -178,7 +233,8 @@ def parse_volume_lists(html, series_title):
         missing = sorted(set(missing) | {str(n) for n in range(1, highest + 1) if str(n) not in books}, key=int)
     return {"books": volumes, "missing_volumes": missing,
             "unresolved": unresolved[:200], "unresolved_count": len(unresolved),
-            "duplicates": duplicates, "duplicate_entries": [entry for entry in details if entry["label"] in duplicates]}
+            "duplicates": duplicates, "duplicate_entries": [entry for entry in details if entry["label"] in duplicates],
+            "inferred_prologues": prologues}
 
 
 def _template_fields(text):
@@ -262,17 +318,19 @@ def parse_volume_wikitext(wikitext, series_title):
                     details.append({"volume": volume, "position": len(labels), "label": label, "description": text[:250]})
                     labels.append(label)
             elif text:
-                unresolved.append({"volume": volume, "description": text[:250]})
+                unresolved.append({"volume": volume, "position": len(labels), "description": text[:250]})
         books[volume] = labels
         if sum(map(len, books.values())) > MAX_CHAPTERS:
             raise ValueError("Wikipedia map exceeds chapter limit")
+    prologues = infer_initial_prologues(books, unresolved, details)
     volumes = [{"volume": v, "chapters": labels} for v, labels in sorted(books.items(), key=lambda pair: int(pair[0])) if labels]
     missing = [str(n) for n in range(1, max(map(int, books), default=0) + 1) if not books.get(str(n))]
     counts = Counter(label for book in volumes for label in book["chapters"])
     duplicates = sorted(label for label, count in counts.items() if count > 1)
     return {"books": volumes, "missing_volumes": missing, "unresolved": unresolved[:200],
             "unresolved_count": len(unresolved), "duplicates": duplicates,
-            "duplicate_entries": [entry for entry in details if entry["label"] in duplicates]}
+            "duplicate_entries": [entry for entry in details if entry["label"] in duplicates],
+            "inferred_prologues": prologues}
 
 
 def _chapter_title_key(text):
@@ -475,6 +533,23 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
             result["warnings"] = [
                 "Community catalogue, not publisher verification. Check your English edition and chapter labels before confirming."
             ]
+            if result.get("inferred_prologues"):
+                ordinals = set()
+                for release in releases or ():
+                    if str(release.get("release_unit") or "chapter") == "volume":
+                        continue
+                    ordinal = numbered_prologue(release.get("title"))
+                    if ordinal is None:
+                        source = str(release.get("source_chapter") or "")
+                        alias = re.fullmatch(r"0([a-z])", source, re.I)
+                        ordinal = ord(alias.group(1).lower()) - ord("a") + 1 if alias else prologue_index(source)
+                    if ordinal:
+                        ordinals.add(ordinal)
+                inferred = result["inferred_prologues"]
+                matched = sum(prologue_index(entry["label"]) in ordinals for entry in inferred)
+                result["warnings"].append(f"{len(inferred)} initial unnumbered chapters proposed as prologues; {matched} have matching explicit source ordinals. Verify their order before confirming. No decimal labels were changed.")
+                if matched != len(inferred):
+                    result["warnings"].append("Some prologues have no matching source ordinal. They remain separate missing chapters rather than being guessed from decimal numbers.")
             if result["unresolved_count"]:
                 result["warnings"].append(f'{result["unresolved_count"]} list entries have no recognized numeric label (including possible bonuses). Review them before assembly.')
             if result["missing_volumes"]:
