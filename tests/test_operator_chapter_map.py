@@ -453,3 +453,28 @@ def test_prologue_selection_uses_confirmed_identity_not_decimal():
     mapped = [{**row, **decisions[row["id"]], "chapter": decisions[row["id"]]["canonical_chapter"]} for row in releases]
     kept, _ = normalize_chapter_releases(mapped, labels)
     assert {row["id"] for row in kept} == {"p", "c", "d"}
+
+
+def test_source_named_prologue_run_is_recognized_without_book_map():
+    from tankarr.chapter_mapping import canonical_decimal_labels
+    from tankarr.numbering_reconciliation import reconcile_numbering
+    from tankarr.series_unit import normalize_chapter_releases
+
+    rows = [
+        {"id": "p1", "provider": "test", "source_chapter": "1", "title": "Prologue 1", "release_unit": "chapter"},
+        {"id": "p2", "provider": "test", "source_chapter": "2", "title": "Prologue 2", "release_unit": "chapter"},
+        {"id": "c1", "provider": "test", "source_chapter": "1", "title": "Chapter 1", "release_unit": "chapter"},
+        {"id": "d", "provider": "test", "source_chapter": "205.5", "title": "Chapter 205.5", "release_unit": "chapter"},
+    ]
+    labels = canonical_decimal_labels([], rows)
+    assert {"prologue:1", "prologue:2"} <= labels
+    assert "205.5" not in labels
+    decisions = reconcile_numbering(rows, canonical_labels=labels)
+    assert decisions["p1"]["canonical_chapter"] == "prologue:1"
+    assert decisions["p2"]["canonical_chapter"] == "prologue:2"
+    assert decisions["c1"]["canonical_chapter"] == "1"
+    mapped = [{**row, **decisions[row["id"]], "chapter": decisions[row["id"]]["canonical_chapter"]} for row in rows]
+    kept, _ = normalize_chapter_releases(mapped, labels)
+    assert {"p1", "p2", "c1"} <= {row["id"] for row in kept}
+    assert "prologue:1" not in canonical_decimal_labels([], [rows[0], rows[2]])
+    assert "prologue:1" not in canonical_decimal_labels([], rows[:2])
