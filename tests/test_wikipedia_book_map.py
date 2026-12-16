@@ -152,3 +152,31 @@ def test_same_printed_number_resolves_only_with_distinct_source_titles():
     assert resolve_duplicate_labels(result, rows[:1])["duplicates"] == ["0"]
     assert resolve_duplicate_labels(result, rows + [{"chapter": "0.3", "title": "Side-A the sand"}])["duplicates"] == ["0"]
     assert result["books"][0]["chapters"] == ["205", "0", "0"]
+
+
+
+def test_initial_unnumbered_chapters_across_books_are_proposed_as_prologues():
+    html = "<table>" + volume(1, ['"The Black Swordsman"', '"The Brand"']) + volume(2, ['"Guardians of Desire"', '001. "First chapter"', '001.5. "A numbered extra"']) + volume(3, ['205.5. "Decimal chapter"', '"Afterword"']) + "</table>"
+    result = parse_volume_lists(html, "Example")
+    assert result["books"] == [
+        {"volume": "1", "chapters": ["prologue:1", "prologue:2"]},
+        {"volume": "2", "chapters": ["prologue:3", "1", "1.5"]},
+        {"volume": "3", "chapters": ["205.5"]},
+    ]
+    assert result["missing_volumes"] == []
+    assert result["unresolved_count"] == 1
+    assert len(result["inferred_prologues"]) == 3
+
+
+def test_prologues_do_not_collide_with_normal_chapter_or_bonus():
+    html = "<table>" + volume(1, ["Prologue 1. Start", "0B. Next", "1. A", "205.5. A decimal", "Bonus"]) + "</table>"
+    result = parse_volume_lists(html, "Example")
+    assert result["books"][0]["chapters"] == ["prologue:1", "prologue:2", "1", "205.5"]
+    assert not result["duplicates"]
+    assert result["unresolved_count"] == 1
+
+
+def test_no_inference_from_incomplete_prefix():
+    html = "<table>" + volume(2, ["Unnumbered", "1. A"]) + "</table>"
+    result = parse_volume_lists(html, "Example")
+    assert not result["inferred_prologues"]
