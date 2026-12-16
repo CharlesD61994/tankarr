@@ -4865,7 +4865,7 @@ select.input option {
 .book-row-line {
   display: grid;
   grid-template-columns: 34px auto minmax(0, 1fr) auto;
-  gap: 0 8px;
+  gap: 0 10px;
   align-items: center;
   min-height: 46px;
   padding: 4px 8px;
@@ -4925,7 +4925,7 @@ select.input option {
 .book-row-mid {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -5047,7 +5047,7 @@ select.input option {
     grid-template-areas:
       "lead title actions"
       "lead info actions";
-    gap: 2px 6px;
+    gap: 2px 9px;
     padding: 5px 6px;
   }
 
@@ -5076,7 +5076,7 @@ select.input option {
     flex-wrap: wrap;
     align-items: center;
     align-self: start;
-    gap: 2px 5px;
+    gap: 3px 8px;
   }
 
   .book-row-details {
