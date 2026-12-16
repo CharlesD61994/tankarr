@@ -600,7 +600,8 @@ def canonical_decimal_labels(
         and number > 0
         and number != number.to_integral_value()
     )
-    return authoritative | inferred | season_openers
+    signed = frozenset(label for entry in entries if entry.exact and entry.source == "operator" for label in entry.chapters if label.startswith("-"))
+    return authoritative | inferred | season_openers | signed
 
 
 def _complete_parts_on_disk(
@@ -920,7 +921,12 @@ def build_chapter_index(
     fractional_by_scope: dict[tuple[str, int], list[tuple[Decimal, str]]] = defaultdict(
         list
     )
+    signed_slots = []
     for (scope, label), grouped in numeric_groups.items():
+        if label.startswith("-") and label in operator_labels:
+            volume = scope or volume_from_map(label)
+            signed_slots.append(_slot(key=f"chapter:{label}", chapter=label, volume=volume, releases=grouped, expected=True, special=False, evidence="map_canonical", monitor_mode=monitor_mode))
+            continue
         number = _decimal(label)
         if number is None:
             continue
@@ -954,7 +960,7 @@ def build_chapter_index(
         elif number != number.to_integral_value():
             fractional_by_scope[(scope, base)].append((number, label))
 
-    canonical_slots: list[dict[str, Any]] = []
+    canonical_slots: list[dict[str, Any]] = signed_slots
     for (scope, base), parts in fractional_by_scope.items():
         labels = sorted({label for _number, label in parts}, key=Decimal)
         for label in [item for item in labels if item in canonical_decimals]:
