@@ -4906,8 +4906,10 @@ select.input option {
 }
 
 .book-row-line {
+  --book-cover-width: 48px;
+  --book-cover-height: 69px;
   display: grid;
-  grid-template-columns: 38px auto minmax(0, 1fr) auto;
+  grid-template-columns: calc(var(--book-cover-width) + 2px) auto minmax(0, 1fr) auto;
   gap: 0 10px;
   align-items: center;
   min-height: 46px;
@@ -4915,8 +4917,8 @@ select.input option {
 }
 
 .book-row-line > .book-row-cover {
-  width: 36px;
-  height: 52px;
+  width: var(--book-cover-width);
+  height: var(--book-cover-height);
   min-height: 0;
   object-fit: contain;
   justify-self: center;
@@ -5122,7 +5124,7 @@ select.input option {
   }
 
   .book-row-line {
-    grid-template-columns: 38px minmax(0, 1fr) auto;
+    grid-template-columns: calc(var(--book-cover-width) + 2px) minmax(0, 1fr) auto;
     grid-template-areas:
       "lead title actions"
       "lead info actions";
