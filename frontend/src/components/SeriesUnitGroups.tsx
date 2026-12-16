@@ -19,6 +19,8 @@ export type GroupActions = {
   onSearchBook: (book: SeriesBookGroup) => void;
   onDeleteBookFiles: (book: SeriesBookGroup) => void;
   onRetireDuplicates: (book: SeriesBookGroup) => void;
+  onAssembleBook?: (book: SeriesBookGroup) => void;
+  onAssembleAll?: (books: SeriesBookGroup[]) => void;
   onChooseBookCover?: (book: SeriesBookGroup) => void;
   bookCoverUrl?: (book: SeriesBookGroup) => string | null;
   renderChapterRows: (chapters: SeriesUnitChapter[], book: SeriesBookGroup | null) => ReactNode;
@@ -30,6 +32,9 @@ function planOf(book: SeriesBookGroup): PlanState {
   if (book.chapter_count > 0 && book.downloaded_chapter_count >= book.chapter_count) return "assemble";
   if (book.downloaded_chapter_count > 0) return "partial";
   return "missing";
+}
+function readyToAssemble(book: SeriesBookGroup): boolean {
+  return book.can_assemble && !book.owned && !book.ignored;
 }
 function isProblem(book: SeriesBookGroup): boolean {
   const plan = planOf(book);
@@ -96,7 +101,9 @@ function BookRow({ book, chapters, filter, order, ...actions }: GroupActions & {
       : plan === "assemble" ? t("All chapters on disk")
         : plan === "partial" ? t("{downloaded} of {total} chapters", { downloaded: book.downloaded_chapter_count, total: book.chapter_count })
           : t("Search the book, then chapters"));
-  const primary = plan === "missing" || plan === "partial"
+  const primary = readyToAssemble(book) && actions.onAssembleBook
+      ? <button type="button" className="btn btn-small" disabled={actions.busy} aria-label={t("Assemble volume {volume}", { volume: book.volume })} onClick={() => actions.onAssembleBook?.(book)}>{t("Assemble volume")}</button>
+      : plan === "missing" || plan === "partial"
       ? <button type="button" className="btn btn-small" disabled={actions.busy} aria-label={t("Automatically search book {volume}", { volume: book.volume })} onClick={() => actions.onAutomaticSearchBook(book)}>{t("Search")}</button>
       : null;
   return <section className={`book-row${book.estimated && !book.owned ? " is-estimated" : ""}${book.ignored ? " is-ignored" : ""}`} aria-label={t("Book {volume}", { volume: book.volume })}>
@@ -203,6 +210,7 @@ export default function SeriesUnitGroups({ data, onSetBoundaries, ongoing = fals
   const owned = data.books.filter((book) => book.owned).length;
   const assemble = data.books.filter((book) => planOf(book) === "assemble" && !book.owned).length;
   const problems = data.books.filter(isProblem).length;
+  const readyBooks = data.books.filter(readyToAssemble);
   const completeBooks = uniform === "books" && data.expected_book_count !== null && data.expected_book_count > 0
     && data.books.filter((book) => book.expected && book.owned).length >= data.expected_book_count
     && data.books.every((book) => book.owned);
@@ -243,6 +251,7 @@ export default function SeriesUnitGroups({ data, onSetBoundaries, ongoing = fals
     <div className="toolbar">
       <h2>{t("Books")}</h2>
       <div className="toolbar-group">
+        {actions.onAssembleAll && readyBooks.length > 0 ? <button type="button" className="btn" disabled={actions.busy} onClick={() => actions.onAssembleAll?.(readyBooks)}>{t("Assemble all available volumes")} ({readyBooks.length})</button> : null}
         <label>{t("Show")} <select className="input" aria-label={t("Filter series units")} value={filter} onChange={(event) => setFilter(event.target.value as UnitFilter)}>
           <option value="all">{t("All")}</option><option value="problems">{t("Problems only")}</option><option value="missing">{t("Missing")}</option><option value="downloaded">{t("Downloaded")}</option><option value="monitored">{t("Monitored")}</option>
         </select></label>

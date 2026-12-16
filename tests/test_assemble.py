@@ -716,3 +716,26 @@ async def test_cover_save_preserves_assembled_book_receipt_and_provenance(
             assert service._replacement_receipt_path(receipt, organize=False) == book
     recovery = await service.recover_file_quarantines()
     assert not recovery["recovery_blocked"]
+
+
+def test_manual_ui_assembly_rejects_active_import_without_mutating_files(complete_book):
+    database, service, _assembler, paths = complete_book
+    app = FastAPI()
+    register_assemble_routes(app, database, service, busy=lambda: True)
+    before = database_state(database)
+    originals = [path.read_bytes() for path in paths]
+    endpoint = "/api/manga/manga-1/volumes/12/assemble"
+    with TestClient(app) as client:
+        preview = client.post(endpoint, params={"dry_run": "true"})
+        assert preview.status_code == 200
+        response = client.post(
+            endpoint,
+            params={
+                "manual_ui": "true",
+                "confirmation_snapshot": preview.json()["confirmation_snapshot"],
+            },
+        )
+    assert response.status_code == 409
+    assert "import is in progress" in response.json()["detail"]["message"]
+    assert database_state(database) == before
+    assert [path.read_bytes() for path in paths] == originals

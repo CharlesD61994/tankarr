@@ -214,6 +214,10 @@ export default function SeriesPage({ id }: { id: string }) {
   const [volumeCoverSaving, setVolumeCoverSaving] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
   const [busy, setBusy] = useState(false);
+  const assemblyRunning = useRef(false);
+  const currentSeries = useRef(id);
+  currentSeries.current = id;
+  const [assemblyProgress, setAssemblyProgress] = useState<{ seriesId: string; total: number; finished: number; assembled: number; volume: string | null; errors: string[]; running: boolean } | null>(null);
   const [searchMissingRunning, setSearchMissingRunning] = useState(false);
   const [automaticSearchKey, setAutomaticSearchKey] = useState<string | null>(null);
   const [metadataRefreshing, setMetadataRefreshing] = useState(false);
@@ -448,6 +452,47 @@ export default function SeriesPage({ id }: { id: string }) {
       return null;
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function assembleVolumes(books: SeriesBookGroup[]) {
+    if (busy || assemblyRunning.current) return;
+    const volumes = [...new Set(books.filter((book) => book.can_assemble && !book.owned && !book.ignored).map((book) => book.volume))];
+    if (!volumes.length) return;
+    if (!window.confirm(t("Assemble {count} volume(s) from chapters? Verified source chapter files are moved to the recycle bin only after the new book is safely published.", { count: volumes.length }))) return;
+    assemblyRunning.current = true;
+    setBusy(true);
+    let finished = 0;
+    let assembled = 0;
+    const errors: string[] = [];
+    const report = (volume: string | null, running: boolean) => {
+      if (mounted.current && currentSeries.current === id) setAssemblyProgress({ seriesId: id, total: volumes.length, finished, assembled, volume, errors: [...errors], running });
+    };
+    try {
+      for (const volume of volumes) {
+        report(volume, true);
+        try {
+          // Preview each volume immediately before mutation, not from stale UI counts.
+          const preview = await api.previewBookAssembly(id, volume);
+          const result = await api.assembleBook(id, volume, preview.confirmation_snapshot);
+          assembled += 1;
+          if (result.retirement?.cleanup_errors?.length || result.retirement?.quarantine_files_remaining) {
+            errors.push(t("Book {volume}: published, but source cleanup is pending.", { volume }));
+          }
+        } catch (caught) {
+          errors.push(t("Book {volume}: {error}", { volume, error: String(caught) }));
+        }
+        finished += 1;
+        report(null, true);
+      }
+      if (mounted.current && currentSeries.current === id) {
+        notify(errors.length ? "error" : "success", t("Assembly complete: {assembled}/{total} volumes published.", { assembled, total: volumes.length }));
+        await Promise.allSettled([load(true), loadJobs(), refreshJobs()]);
+      }
+    } finally {
+      report(null, false);
+      assemblyRunning.current = false;
+      if (mounted.current) setBusy(false);
     }
   }
 
@@ -921,6 +966,15 @@ export default function SeriesPage({ id }: { id: string }) {
           {manga.complete_volumes_only ? null : <button className="btn" onClick={() => setShowChapterRecovery(true)}>{t("Download chapters anyway")}</button>}
         </div>
       </section> : null}
+      {assemblyProgress?.seriesId === manga.id ? <section className="banner banner-info" role="status" aria-live="polite">
+        <p>{assemblyProgress.running
+          ? t("Assembling volumes: {finished}/{total} processed.", { finished: assemblyProgress.finished, total: assemblyProgress.total })
+          : t("Assembly complete: {assembled}/{total} volumes published.", { assembled: assemblyProgress.assembled, total: assemblyProgress.total })}
+          {assemblyProgress.volume !== null ? " " + t("Book {volume}", { volume: assemblyProgress.volume }) : null}</p>
+        <progress aria-label={t("Volume assembly progress")} value={assemblyProgress.finished} max={assemblyProgress.total} style={{ width: "100%" }} />
+        {assemblyProgress.errors.length ? <ul>{assemblyProgress.errors.map((error, index) => <li key={index}>{error}</li>)}</ul> : null}
+        {!assemblyProgress.running ? <button type="button" className="btn btn-small" onClick={() => setAssemblyProgress(null)}>{t("Dismiss")}</button> : null}
+      </section> : null}
       {units?.manga_id === manga.id ? <SeriesUnitGroups
         key={`series-units:${manga.id}`}
         data={units}
@@ -945,6 +999,8 @@ export default function SeriesPage({ id }: { id: string }) {
           setFileDeletion({ kind: "volume", volume: book.volume, language: manga.preferred_language, chapters });
         }}
         onRetireDuplicates={(book) => void previewDuplicateRetirement(book)}
+        onAssembleBook={(book) => void assembleVolumes([book])}
+        onAssembleAll={(books) => void assembleVolumes(books)}
         onChooseBookCover={setVolumeCover}
         bookCoverUrl={(book) => volumeArtwork(manga, book.volume)?.artwork_url ?? null}
         renderChapterRows={(chapters, book) => chapters.map((chapter) => {

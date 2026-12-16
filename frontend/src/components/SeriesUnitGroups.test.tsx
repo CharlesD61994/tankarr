@@ -16,6 +16,7 @@ function data(books: SeriesBookGroup[], values: Partial<SeriesUnits> = {}): Seri
 function view(groups: SeriesUnits, bookmark?: import("../types").ReaderLink["bookmark"], ongoing = false) {
   const actions = {
     bookmark, busy: false, readerLabel: "Stump", readerUrl: (id: string) => id === "owned-book" ? "https://reader.example/book/owned-book" : undefined,
+    onAssembleBook: vi.fn(), onAssembleAll: vi.fn(),
     onSetBookMonitoring: vi.fn(), onAutomaticSearchBook: vi.fn(), onSearchBook: vi.fn(), onDeleteBookFiles: vi.fn(), onRetireDuplicates: vi.fn(), onSetBoundaries: vi.fn(),
     renderChapterRows: (chapters: SeriesUnitChapter[]) => chapters.map((item) => <tr key={item.key}><td>{`Chapter ${item.chapter}`}</td></tr>),
   };
@@ -320,4 +321,21 @@ it("shows the selected volume file's acquisition date and marks reconstructed ti
   view(data([book("1", [], { owned: true, open_release_id: file.id, files: [{ ...file, id: "other", library_added_at: null }, file] })]));
   const time = screen.getByText(/Added .*\(estimated\)/);
   expect(time.getAttribute("datetime")).toBe(file.library_added_at);
+});
+
+
+it("offers manual assembly only for eligible books and includes every eligible volume in the batch", () => {
+  const ready = book("1", [chapter("1", { downloaded: true })], { can_assemble: true });
+  const second = book("2", [chapter("2", { downloaded: true })], { can_assemble: true });
+  const partial = book("3", [chapter("3")]);
+  const owned = book("4", [], { owned: true });
+  const ignored = book("5", [chapter("5", { downloaded: true })], { can_assemble: true, ignored: true });
+  const { actions } = view(data([ready, second, partial, owned, ignored]));
+  fireEvent.click(screen.getByRole("button", { name: "Assemble volume 1" }));
+  expect(actions.onAssembleBook).toHaveBeenCalledWith(ready);
+  expect(screen.queryByRole("button", { name: "Assemble volume 3" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Assemble volume 4" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Assemble volume 5" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Assemble all available volumes (2)" }));
+  expect(actions.onAssembleAll).toHaveBeenCalledWith([ready, second]);
 });

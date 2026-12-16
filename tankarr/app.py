@@ -6404,7 +6404,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_chapter_map_routes(app, database, service)
     register_verified_book_routes(app, database, service)
     register_native_reader_routes(app, settings, database)
-    assembler = register_assemble_routes(app, database, service)
+    assembler = register_assemble_routes(
+        app, database, service, busy=lambda: bool(importer.state.get("running"))
+    )
     assembly_batch = BookAssemblyBatch(
         assembler, busy=lambda: bool(importer.state.get("running"))
     )
