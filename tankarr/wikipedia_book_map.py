@@ -6,6 +6,8 @@ source numbering correction, and never writes to the library.
 from __future__ import annotations
 
 import re
+import json
+from html import unescape
 from collections import Counter
 from html.parser import HTMLParser
 from urllib.parse import quote
@@ -14,7 +16,7 @@ import httpx
 
 from tankarr.chapter_map import canonical_label
 
-MAX_PAGE_BYTES = 4_000_000
+MAX_PAGE_BYTES = 12_000_000
 MAX_BOOKS = 500
 MAX_CHAPTERS = 10_000
 _ISBN = re.compile(r"\b(?:97[89][\s-]?)?\d[\d\s-]{7,19}[\dX]\b", re.I)
@@ -97,6 +99,13 @@ def chapter_labels(text, series_title):
         text, re.I,
     )
     if not match:
+        # French templates sometimes use a series prefix without whitespace.
+        # Accept the article's title independently from a provider's display
+        # name, which can include edition or language suffixes.
+        match = re.match(rf"^[A-Za-z][A-Za-z ]{{0,60}}?\s*({_LABEL})\.(?:\s|$)", text)
+        if match:
+            label = canonical_label(match.group(1).replace("−", "-"))
+            return [label] if label is not None else []
         # A list item containing just a number is also explicit.
         match = re.fullmatch(rf"(?:{prefix})?({_LABEL})", text, re.I)
         if not match:
@@ -127,8 +136,11 @@ def parse_volume_lists(html, series_title):
     for row in parser.rows:
         cells = [_text(cell) for cell in row["cells"]]
         items = [_text(item) for item in row["items"] if _text(item)]
-        if len(cells) >= 3 and _VOLUME.fullmatch(cells[0]) and _ISBN.search(" ".join(cells[1:])):
-            volume = str(int(cells[0]))
+        # Some templates put a non-breaking space, volume label, or a
+        # formatting marker around the first cell.
+        volume_match = re.fullmatch(r"(?:tome|volume|vol\.?|n[°o])?\s*(\d{1,3})", cells[0], re.I) if cells else None
+        if len(cells) >= 3 and volume_match and _ISBN.search(" ".join(cells[1:]).replace("–", "-").replace("‑", "-")):
+            volume = str(int(volume_match.group(1)))
             if not 1 <= int(volume) <= MAX_BOOKS:
                 current = None
                 continue
@@ -166,6 +178,106 @@ def parse_volume_lists(html, series_title):
             "duplicates": duplicates}
 
 
+def _template_fields(text):
+    """Split a template's top-level parameters, not nested template pipes."""
+    start = 0
+    depth = links = 0
+    fields = []
+    i = 0
+    while i < len(text):
+        pair = text[i:i+2]
+        if pair == "{{":
+            depth += 1
+            i += 2
+            continue
+        if pair == "}}":
+            depth -= 1
+            i += 2
+            continue
+        if pair == "[[":
+            links += 1
+            i += 2
+            continue
+        if pair == "]]":
+            links -= 1
+            i += 2
+            continue
+        if text[i] == "|" and depth == 0 and links == 0:
+            fields.append(text[start:i])
+            start = i + 1
+        i += 1
+    fields.append(text[start:])
+    return fields
+
+
+def parse_volume_wikitext(wikitext, series_title):
+    """Read explicit TomeBD / Graphic novel list parameters from article source."""
+    books = {}
+    unresolved = []
+    for match in re.finditer(r"\{\{\s*(?:TomeBD|Graphic novel list(?:/[^|}\n]+)?)\s*\|", wikitext, re.I):
+        depth = 1
+        i = match.end()
+        start = i
+        while i < len(wikitext) and depth:
+            pair = wikitext[i:i+2]
+            if pair == "{{":
+                depth += 1
+                i += 2
+            elif pair == "}}":
+                depth -= 1
+                if depth == 0:
+                    break
+                i += 2
+            else:
+                i += 1
+        if depth:
+            continue
+        fields = {}
+        for field in _template_fields(wikitext[start:i]):
+            key, sep, value = field.partition("=")
+            if sep:
+                fields[key.strip().casefold()] = value.strip()
+        volume = fields.get("volume") or fields.get("number")
+        chapter_text = fields.get("chapitre") or fields.get("chapitres") or fields.get("chapterlist") or fields.get("chapters") or ""
+        if not volume or not re.fullmatch(r"\d{1,3}", volume) or not 1 <= int(volume) <= MAX_BOOKS or not chapter_text:
+            continue
+        volume = str(int(volume))
+        if volume in books:
+            continue
+        labels = []
+        for line in chapter_text.splitlines():
+            item = re.match(r"^\s*\*+\s*(.+)", line)
+            if not item:
+                continue
+            text = re.sub(r"<ref\b[^>]*(?:/>|>.*?</ref>)", "", item.group(1), flags=re.I)
+            text = re.sub(r"\[\[([^]|]+\|)?([^]]+)\]\]", r"\2", text)
+            text = unescape(re.sub(r"<[^>]*>", "", text)).replace("'''", "").replace("''", "").strip()
+            found = chapter_labels(text, series_title)
+            if found:
+                labels.extend(found)
+            elif text:
+                unresolved.append({"volume": volume, "description": text[:250]})
+        books[volume] = labels
+        if sum(map(len, books.values())) > MAX_CHAPTERS:
+            raise ValueError("Wikipedia map exceeds chapter limit")
+    volumes = [{"volume": v, "chapters": labels} for v, labels in sorted(books.items(), key=lambda pair: int(pair[0])) if labels]
+    missing = [str(n) for n in range(1, max(map(int, books), default=0) + 1) if not books.get(str(n))]
+    counts = Counter(label for book in volumes for label in book["chapters"])
+    return {"books": volumes, "missing_volumes": missing, "unresolved": unresolved[:200],
+            "unresolved_count": len(unresolved), "duplicates": sorted(label for label, count in counts.items() if count > 1)}
+
+
+async def _bounded_get(client, url, params=None):
+    async with client.stream("GET", url, params=params) as response:
+        response.raise_for_status()
+        chunks = bytearray()
+        async for chunk in response.aiter_bytes():
+            chunks.extend(chunk)
+            if len(chunks) > MAX_PAGE_BYTES:
+                raise ValueError("response exceeds size limit")
+    return bytes(chunks)
+
+
 async def find_wikipedia_book_map(title, expected_books=None, page=None, language=None):
     # Known hosts only, no arbitrary URL fetches or redirects to third parties.
     title = str(title).strip()[:180]
@@ -176,37 +288,62 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
             raise ValueError("Wikipedia language must be en or fr")
         candidates = [(language, str(page).strip()[:240])]
     else:
+        # Prefer the single French article before the English volume index,
+        # which sometimes links to several chapter-list subpages.
         candidates = [
-            ("en", f"List of {title} chapters"),
             ("fr", f"Liste des chapitres de {title}"),
+            ("en", f"List of {title} chapters"),
             ("en", f"List of {title} volumes"),
             ("fr", f"Liste des volumes de {title}"),
         ]
     best = None
+    attempts = []
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(6.0), follow_redirects=False,
         headers={"User-Agent": "Tankarr/1.0 (manga book-map lookup; https://github.com/CharlesD61994/tankarr)"},
     ) as client:
         for lang, article in candidates:
-            try:
-                async with client.stream(
-                    "GET", f"https://{lang}.wikipedia.org/w/api.php",
-                    params={"action": "parse", "page": article, "prop": "text|revid",
-                            "format": "json", "formatversion": "2", "redirects": "1"},
-                ) as response:
-                    response.raise_for_status()
-                    chunks = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        chunks.extend(chunk)
-                        if len(chunks) > MAX_PAGE_BYTES:
-                            raise ValueError("Wikipedia response exceeds size limit")
-                import json
-                parsed = json.loads(chunks).get("parse", {})
-                if not parsed.get("text"):
-                    continue
-                result = parse_volume_lists(parsed["text"], title)
-            except (httpx.HTTPError, ValueError):
-                continue
+            # Try the source template first: much smaller than expanded
+            # HTML and unaffected by nested/row-spanning table layouts.
+            parsed = {}
+            result = {"books": []}
+            host = f"https://{lang}.wikipedia.org"
+            api_url = f"{host}/w/api.php"
+            base = {"action": "parse", "page": article, "format": "json",
+                    "formatversion": "2", "redirects": "1"}
+            for prop in ("wikitext", "text"):
+                try:
+                    payload = json.loads(await _bounded_get(client, api_url, {**base, "prop": f"{prop}|revid"}))
+                    candidate = payload.get("parse") or {}
+                    if not candidate.get(prop):
+                        attempts.append(f"{lang}: {article} ({prop}): {payload.get('error', {}).get('code', 'missing content')}")
+                        continue
+                    parsed = candidate
+                    article_title = str(candidate.get("title") or article)
+                    prefix = re.sub(r"^(?:List of |Liste des chapitres de |Liste des volumes de )", "", article_title, flags=re.I)
+                    prefix = re.sub(r"\s+(?:chapters|volumes)(?:\s.*)?$", "", prefix, flags=re.I)
+                    extracted = parse_volume_wikitext(candidate[prop], prefix) if prop == "wikitext" else parse_volume_lists(candidate[prop], prefix)
+                    attempts.append(f"{lang}: {article} ({prop}): {len(extracted['books'])} books")
+                    if len(extracted["books"]) > len(result["books"]):
+                        result = extracted
+                    if result["books"] and not result.get("duplicates") and not result.get("missing_volumes") and (not expected_books or len(result["books"]) == expected_books):
+                        break
+                except httpx.HTTPStatusError as exc:
+                    attempts.append(f"{lang}: {article} ({prop}): HTTP {exc.response.status_code}")
+                except (httpx.HTTPError, ValueError) as exc:
+                    attempts.append(f"{lang}: {article} ({prop}): {type(exc).__name__}")
+            if not result["books"]:
+                # The ordinary article may be accessible when /w/api.php
+                # is rate limited or blocked. Do not follow external redirects.
+                try:
+                    page_url = f"{host}/wiki/{quote(article.replace(' ', '_'), safe='')}"
+                    html = (await _bounded_get(client, page_url)).decode("utf-8", errors="replace")
+                    result = parse_volume_lists(html, title)
+                    attempts.append(f"{lang}: {article} (HTML page): {len(result['books'])} books")
+                except httpx.HTTPStatusError as exc:
+                    attempts.append(f"{lang}: {article} (HTML page): HTTP {exc.response.status_code}")
+                except (httpx.HTTPError, ValueError) as exc:
+                    attempts.append(f"{lang}: {article} (HTML page): {type(exc).__name__}")
             if not result["books"]:
                 continue
             parsed_title = str(parsed.get("title") or article)
@@ -216,6 +353,7 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
                 revision=parsed.get("revid"), expected_books=expected_books,
             )
             count = len(result["books"])
+            result["attempts"] = list(attempts)
             result["warnings"] = [
                 "Community catalogue, not publisher verification. Check your English edition and chapter labels before confirming."
             ]
@@ -235,5 +373,6 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
             if result["can_import"]:
                 return result
     if best is None:
-        raise ValueError("Wikipedia did not return a usable numbered volume list. Try the exact article title or import a JSON map.")
+        raise ValueError("Wikipedia lookup found no usable book list. " + " | ".join(attempts)[:1800])
+    best["attempts"] = attempts
     return best
