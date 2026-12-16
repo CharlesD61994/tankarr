@@ -25,6 +25,7 @@ from tankarr.chapter_mapping import (
     counted_chapter_total,
     effective_edition_book_count,
     suspect_volume_reasons,
+    source_prologue_labels,
 )
 from tankarr.database import Database
 from tankarr.series_unit import _context, is_volume_release
@@ -186,7 +187,7 @@ def build_series_units(
             for label in entry.chapters
             if prologue_index(label) is not None or ((number := canonical_label(label)) is not None
             and Decimal(number) != Decimal(number).to_integral_value())
-        )
+        ) | source_prologue_labels(rows)
     entries = [
         MapEntry(
             entry.volumes,
