@@ -161,3 +161,38 @@ def test_recovery_http_contract(recovery):
         assert queued.status_code == 200
         assert queued.json()["queued"] == 2
         assert client.post(url, params=args).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_explicit_chapter_search_bypasses_books_first_but_not_queue_safety(recovery):
+    service, database = recovery.service, recovery.database
+    database.replace_chapter_map(
+        "manga-1", "operator", [MapEntry(("1",), ("1", "2"), True, source="operator")]
+    )
+    service.settings.assemble_books_automatically = False
+    assert await service.create_missing_download_jobs("manga-1", ["c1"]) == []
+    jobs = await service.create_missing_download_jobs(
+        "manga-1", ["c1"], explicit_chapter=True
+    )
+    assert [job["chapter_id"] for job in jobs] == ["c1"]
+    assert database.manual_queued_job_ids("manga-1") == {jobs[0]["id"]}
+    assert database.get_manga("manga-1")["series_unit_override"] == "volumes"
+    assert await service.create_missing_download_jobs(
+        "manga-1", ["c1"], explicit_chapter=True
+    ) == []
+    assert await service.create_missing_download_jobs("manga-1", ["c2"]) == []
+
+
+@pytest.mark.asyncio
+async def test_explicit_chapter_search_waits_for_active_volume(recovery):
+    service, database = recovery.service, recovery.database
+    database.replace_chapter_map(
+        "manga-1", "operator", [MapEntry(("1",), ("1", "2"), True, source="operator")]
+    )
+    database.upsert_chapters(
+        "manga-1", [{**chapter("v1", ""), "chapter": None, "release_unit": "volume"}]
+    )
+    database.create_job("manga-1", "v1", "en")
+    assert await service.create_missing_download_jobs(
+        "manga-1", ["c1"], explicit_chapter=True
+    ) == []

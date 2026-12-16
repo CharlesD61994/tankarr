@@ -2950,23 +2950,56 @@ class TankarrService:
         }
 
     async def create_missing_download_jobs(
-        self, manga_id: str, chapter_ids: list[str] | None = None
+        self,
+        manga_id: str,
+        chapter_ids: list[str] | None = None,
+        *,
+        explicit_chapter: bool = False,
     ) -> list[dict[str, Any]]:
-        """Select candidates and create jobs atomically against delete operations."""
+        """Select candidates and create jobs atomically against delete operations.
+
+        An explicit chapter search selects a ranked, verified chapter now,
+        independently of the monitor's books-first preference.
+        """
+        if explicit_chapter and not chapter_ids:
+            return []
 
         async with self._mutation_lock:
             self.assert_mutations_allowed()
             # Settle chapters-vs-volumes before any grab, so a volume-only
             # edition is not queued as chapter Wanted.
-            self.apply_unit_strategy(manga_id)
-            self._rerank_queued_jobs_locked(manga_id)
+            if explicit_chapter:
+                if self.database.enforce_complete_volumes:
+                    return []
+            else:
+                self.apply_unit_strategy(manga_id)
+                self._rerank_queued_jobs_locked(manga_id)
             manga = self.database.get_manga(manga_id)
             covered = self._chapters_covered_by_books(manga)
             jobs: list[dict[str, Any]] = []
             candidates = self.database.preferred_download_candidates(
                 manga_id, chapter_ids
             )
-            candidates = self._volume_first_candidates(manga_id, candidates)
+            if explicit_chapter:
+                # Do not start chapters of a book already being fetched.
+                pending_books = {
+                    str(volume)
+                    for volume in self.database.pending_book_volumes([manga_id]).get(
+                        manga_id, set()
+                    )
+                }
+                for row in self.database.preferred_missing_releases(manga_id):
+                    if is_volume_release(row) and row.get("queue_status"):
+                        pending_books.update(
+                            self.database._volume_coverage(row.get("volume"))
+                        )
+                candidates = [
+                    row for row in candidates
+                    if not is_volume_release(row)
+                    and str(row.get("volume") or "") not in pending_books
+                ]
+            else:
+                candidates = self._volume_first_candidates(manga_id, candidates)
             for chapter in candidates:
                 # Persisted indexer offers are visible as releases, but only
                 # registered download providers can turn one into a job.
@@ -2988,9 +3021,14 @@ class TankarrService:
                             manga_id,
                             chapter["id"],
                             manga["preferred_language"],
-                            origin="volume-fallback"
-                            if chapter.get("assembly_fallback")
-                            else "monitor",
+                            # Explicit user acquisition without force=True.
+                            origin="manual"
+                            if explicit_chapter
+                            else (
+                                "volume-fallback"
+                                if chapter.get("assembly_fallback")
+                                else "monitor"
+                            ),
                         )
                     )
                 except ValueError as exc:

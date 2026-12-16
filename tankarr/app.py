@@ -4187,7 +4187,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 return response
             if preferred:
-                queued = await monitor.queue_missing(manga_id, direct_ids)
+                if request.chapter is not None:
+                    jobs = await service.create_missing_download_jobs(
+                        manga_id, direct_ids, explicit_chapter=True
+                    )
+                    queued = 0
+                    for job in jobs:
+                        if job["status"] == "queued":
+                            await worker.enqueue(job["id"])
+                            queued += 1
+                else:
+                    queued = await monitor.queue_missing(manga_id, direct_ids)
                 if queued:
                     response.update(
                         state="queued",
@@ -4223,7 +4233,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     state = "no_verified_release"
                 else:
                     reason = (
-                        "The queue turned down every verified release for this chapter."
+                        "No verified release could be queued. A whole-volume download "
+                        "may already be active, the provider may be unavailable, or "
+                        "the library or queue may have changed."
                     )
                     state = "not_queued"
                 response.update(
