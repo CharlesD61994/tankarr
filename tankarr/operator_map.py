@@ -17,6 +17,9 @@ from fastapi.responses import JSONResponse
 from tankarr.chapter_map import (
     MapEntry,
     canonical_label,
+    canonical_chapter_label,
+    chapter_order_key,
+    prologue_index,
     edition_entries,
     effective_entries,
     entries_from_boundaries,
@@ -39,22 +42,15 @@ class StaleChapterMap(ValueError):
 
 
 def boundaries_of(entries: list[MapEntry]) -> list[dict[str, str]]:
-    first: dict[str, Decimal] = {}
+    first: dict[str, str] = {}
     for entry in entries:
         if len(entry.volumes) != 1:
             continue
         volume = canonical_label(entry.volumes[0])
-        chapters = [
-            Decimal(label)
-            for value in entry.chapters
-            if (label := canonical_label(value)) is not None
-        ]
+        chapters = [label for value in entry.chapters if (label := canonical_chapter_label(value)) is not None]
         if volume is not None and chapters:
-            first[volume] = chapters[0] if entry.source == "operator" else min(first.get(volume, min(chapters)), *chapters)
-    return [
-        {"volume": volume, "first_chapter": format(number, "f")}
-        for volume, number in sorted(first.items(), key=lambda item: Decimal(item[0]))
-    ]
+            first[volume] = chapters[0] if entry.source == "operator" else min([*chapters, *([first[volume]] if volume in first else [])], key=chapter_order_key)
+    return [{"volume": volume, "first_chapter": label} for volume, label in sorted(first.items(), key=lambda item: Decimal(item[0]))]
 
 
 class OperatorChapterMap:
@@ -231,7 +227,7 @@ class OperatorChapterMap:
 
     @staticmethod
     def _warnings(inputs: dict[str, Any], operator: list[MapEntry]) -> list[str]:
-        labels = [Decimal(label) for entry in operator for label in entry.chapters]
+        labels = [Decimal(label) for entry in operator for label in entry.chapters if canonical_label(label) is not None]
         known = [Decimal(label) for label in inputs["known"]]
         diagnostics = inputs["diagnostics"]
         warnings = []
@@ -265,7 +261,7 @@ class OperatorChapterMap:
             try:
                 rebuilt = entries_from_boundaries(
                     boundaries_of(operator),
-                    last_chapter=max((label for book in books for label in book["chapters"]), key=Decimal),
+                    last_chapter=max((label for book in books for label in book["chapters"] if canonical_label(label) is not None), key=Decimal, default=None),
                     known_chapters=[label for book in books for label in book["chapters"]],
                 )
                 exact_required = {(e.volumes, e.chapters) for e in rebuilt} != {(e.volumes, e.chapters) for e in operator}
@@ -277,7 +273,7 @@ class OperatorChapterMap:
             "diagnostics": inputs["diagnostics"],
             "boundaries": boundaries_of(operator),
             "saved_last_chapter": max(
-                (label for entry in operator for label in entry.chapters),
+                (label for entry in operator for label in entry.chapters if canonical_label(label) is not None),
                 key=Decimal, default=None,
             ),
             "suggestions": boundaries_of(catalogue),
@@ -304,6 +300,8 @@ class OperatorChapterMap:
         if books is not None:
             operator = entries_from_exact_books(books)
         elif boundaries is not None:
+            if any(prologue_index(label) is not None for entry in saved for label in entry.chapters):
+                raise ValueError("This map contains prologues. Edit the exact book map rather than replacing it with numeric boundaries.")
             if inputs["diagnostics"]["suspect_count"] and last_chapter is None and not saved:
                 raise ValueError("Catalogue count conflicts with source numbering. Enter the verified last chapter or import an exact book map.")
             explicit_end = canonical_label(last_chapter) if last_chapter is not None else None
