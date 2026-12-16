@@ -537,11 +537,12 @@ def register_chapter_map_routes(
                         expected = int(metadata.get("volume_count") or manga.get("last_volume") or 0) or None
                     except (TypeError, ValueError):
                         expected = None
-                return manga["title"], expected
+                releases = database.list_chapters(manga_id, manga["preferred_language"])
+                return manga["title"], expected, releases
         try:
-            title, expected = await asyncio.to_thread(context)
+            title, expected, releases = await asyncio.to_thread(context)
             result = await asyncio.wait_for(
-                find_wikipedia_book_map(title, expected, article, language),
+                find_wikipedia_book_map(title, expected, article, language, releases),
                 timeout=28,
             )
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
