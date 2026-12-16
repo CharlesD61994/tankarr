@@ -24,7 +24,7 @@ from tankarr.series_unit import (
     is_volume_release,
     select_releases,
 )
-from tankarr.source_numbering import is_unpublished, numbered_prologue, title_number
+from tankarr.source_numbering import is_unpublished, numbered_prologue, prologue_ordinal, title_number
 from tankarr.source_ranking import (
     beyond_chapter_limit,
     completed_chapter_limit,
@@ -485,7 +485,7 @@ def source_prologue_labels(releases: Iterable[dict[str, Any]]) -> frozenset[str]
         source = str(release.get("source_key") or release.get("source_name") or release.get("provider") or "")
         if not source:
             continue
-        ordinal = numbered_prologue(release.get("title"))
+        ordinal = prologue_ordinal(release.get("title"), release.get("source_chapter"))
         if ordinal is not None:
             if 1 <= ordinal <= 1000:
                 ordinals[source].add(ordinal)
