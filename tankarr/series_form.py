@@ -1,9 +1,10 @@
-"""The form of a series: a list of books, or a list of chapters, never both.
+"""The form of a series: chapter rows or a book shelf with a loose chapter tail.
 
 A finished (or paused) work with a known number of books is read as books:
 every chapter belongs to one book, the page lists the books and says how
-each one gets completed. A running work, a webtoon, or a work whose book
-count nobody knows is read as chapters.
+each one gets completed. Running works with confirmed book maps show those
+books and the unassigned chapters separately. Without confirmed membership,
+running works and webtoons keep their chapter view.
 
 Book membership comes from source evidence. Unknown boundaries stay unknown;
 chapter and volume totals alone cannot establish which book contains a chapter.
@@ -925,8 +926,13 @@ def apply_series_form(
         and not book.get("estimated")
         and set(book.get("map_sources") or ()) & {"operator", "ocr"}
     }
+    running = _status({"status": (metadata or {}).get("status"), **manga}) in RUNNING_STATUSES
+    # A collected edition does not become provisional just because the
+    # original work is ongoing. Even a partial confirmed map is enough to
+    # present those books, without guessing where future chapters belong.
+    running_mapped_books = running and bool(mapped_books)
     if (
-        _status(manga) not in RUNNING_STATUSES
+        not running
         and expected_books
         and mapped_books == set(range(1, int(expected_books) + 1))
     ):
@@ -976,6 +982,30 @@ def apply_series_form(
 
     if operator_chose_unit(manga):
         form, reason = series_form(manga, metadata, expected_books)
+    if running_mapped_books:
+        # This is a shelf layout, not a change to the acquisition unit.
+        # Keep confirmed and physically owned books; chapters from other
+        # candidate groups remain visible as individual unassigned rows.
+        form = "volumes"
+        reason = "running series: confirmed books + unassigned chapters"
+        kept_books = []
+        seen = {str(slot.get("key") or slot.get("chapter")) for slot in unassigned}
+        for book in books:
+            if _whole(book.get("volume")) in mapped_books or book.get("owned"):
+                kept_books.append(book)
+                continue
+            for slot in book.get("chapters") or []:
+                key = str(slot.get("key") or slot.get("chapter"))
+                if key not in seen:
+                    slot["volume"] = None
+                    slot["volume_inferred"] = False
+                    unassigned.append(slot)
+                    seen.add(key)
+        books = kept_books
+        from tankarr.chapter_map import chapter_order_key
+
+        unassigned.sort(key=lambda slot: chapter_order_key(slot.get("chapter")))
+        units["warning"] = None
     if form != "volumes" and len(books) > 1 and len(unassigned) >= len(books):
         # A chapter shelf still has books on it, and showing them empty beside
         # a heap of loose chapters is the disorder the even split exists to
@@ -1052,24 +1082,26 @@ def apply_series_form(
         units["content_notes"] = []
         # A whole chapter whose parts the books hold is not a chapter to hunt;
         # on a finished, complete shelf a loose chapter is in one of the books.
-        drop_split_parents(books, unassigned)
+        if not running_mapped_books:
+            drop_split_parents(books, unassigned)
         # What no source described is laid out between its known neighbours,
         # in equal parts, so the shelf never shows an empty book beside a
         # pile of loose chapters. Layout only: see spread_unmapped_chapters.
-        spread_unmapped_chapters(books, unassigned)
+        if not running_mapped_books:
+            spread_unmapped_chapters(books, unassigned)
         # Only after the even split: a chapter the split could not place —
         # a tail past the last book — belongs to the book it falls in. Run
         # first, it swallowed the whole run into book one, because no book
         # had a range yet to fall inside (Captain Harlock: 55 chapters, 3
         # omnibus books, and book 1 read "ch. 1-55").
-        if not rejected_legacy and not any(
+        if not running_mapped_books and not rejected_legacy and not any(
             set(book.get("map_sources") or ()) & {"operator", "ocr"} for book in books
         ):
             absorb_loose_on_complete_shelf(books, unassigned, manga)
         # A count that was itself the rejected shape (book numbers standing
         # in for chapter numbers) describes nothing: it must not come back
         # as an even split.
-        if not rejected_legacy:
+        if not running_mapped_books and not rejected_legacy:
             estimate_ranges_from_count(books, units.get("expected_chapter_count"))
             # A running work has no settled total, so the pass above stands
             # down and its books would show nothing at all. On a shelf made
@@ -1142,7 +1174,7 @@ def apply_series_form(
         books if form == "volumes" else [],
         [str(hint.get("source")) for hint in units.get("hints") or []],
         exact_sources or [],
-        unassigned_chapters=any(
+        unassigned_chapters=not running_mapped_books and any(
             slot.get("downloaded") and not slot.get("special") for slot in unassigned
         ),
     )
