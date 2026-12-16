@@ -369,3 +369,20 @@ it("places unassigned prologues before book chapters in ascending order", () => 
   fireEvent.change(screen.getByLabelText("Order series units"), { target: { value: "descending" } });
   expect(labels()).toEqual([...expected].reverse());
 });
+
+
+it("shows confirmed books and the loose chapter tail for a running series", () => {
+  const first = book("1", [chapter("prologue:1", {downloaded: true, missing: false})], {
+    map_sources: ["operator"], can_assemble: true, covered_by_chapters: true, plan_state: "assemble",
+  });
+  view(data([first], {
+    form: "volumes", form_reason: "running series: confirmed books + unassigned chapters",
+    unassigned_chapters: [chapter("17"), chapter("18")],
+  }), undefined, true);
+  expect(screen.getByRole("region", {name: "Book 1"})).toBeTruthy();
+  expect(screen.getByRole("button", {name: "Assemble volume 1"})).toBeTruthy();
+  const tail = screen.getByRole("region", {name: "Chapters without a book assignment"});
+  expect(within(tail).getByText("Chapter 17")).toBeTruthy();
+  expect(within(tail).getByText("Chapter 18")).toBeTruthy();
+  expect(within(tail).queryByText("Chapter prologue:1")).toBeNull();
+});
