@@ -368,3 +368,28 @@ def test_verified_map_round_trip_and_catalogue_refresh(mapped_series):
         assert response.headers["cache-control"] == "no-store"
         assert response.json()["boundaries"] == expected
         assert response.json()["saved_last_chapter"] == "10"
+
+
+
+def test_explicit_ordered_signed_book_map(mapped_series):
+    from tankarr.chapter_map import ordered_book_chapters
+
+    database, _service, client = mapped_series
+    books = [
+        {"volume": "1", "chapters": ["1", "2"]},
+        {"volume": "2", "chapters": ["-108", "-107"]},
+        {"volume": "3", "chapters": ["-99", "3", "4"]},
+    ]
+    result = save(client, {"books": books, "mode": "replace"})
+    assert result["books"] == books
+    reopened = client.get(URL).json()
+    assert reopened["books"] == books
+    assert reopened["requires_exact_map"] is True
+    assert ordered_book_chapters(database.chapter_map("manga-1"), "3") == ["-99", "3", "4"]
+    assert client.put(URL, params={"dry_run": "true"}, json={"books": [
+        {"volume": "1", "chapters": ["-1"]},
+        {"volume": "2", "chapters": ["-1"]},
+    ]}).status_code == 422
+    exported = client.get(URL + "/source-chapters").json()
+    assert exported["books"] == books
+    assert exported["releases"]
