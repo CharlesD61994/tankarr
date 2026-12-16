@@ -348,3 +348,22 @@ def test_mapped_chapter_monitoring_survives_late_sources(tmp_path):
     assert slots()["2"]["monitored"]
     database.configure_monitor_mode("manga-1", "none")
     assert database.chapter_monitor_choices("manga-1", "en") == {}
+
+
+def test_verified_map_round_trip_and_catalogue_refresh(mapped_series):
+    database, service, client = mapped_series
+    expected = [{"volume": "1", "first_chapter": "1"}, {"volume": "2", "first_chapter": "6"}]
+    body = {"boundaries": expected, "mode": "replace", "last_chapter": "10"}
+    result = save(client, body)
+    assert result["boundaries"] == expected
+    assert result["intervals"][-1]["last_chapter"] == "10"
+    database.replace_chapter_map(
+        "manga-1", "mangabaka",
+        [MapEntry(volumes=("1",), chapters=("2",), exact=False, source="mangabaka")],
+    )
+    app = FastAPI()
+    register_chapter_map_routes(app, database, service)
+    with TestClient(app) as reopened:
+        response = reopened.get(URL)
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["boundaries"] == expected
