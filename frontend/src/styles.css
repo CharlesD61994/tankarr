@@ -4856,7 +4856,10 @@ select.input option {
 }
 
 .book-row {
-  border-bottom: 1px solid var(--border);
+  margin: 8px 0;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 
 .book-row-line {
@@ -4864,8 +4867,8 @@ select.input option {
   grid-template-columns: 28px auto minmax(0, 1fr) auto;
   gap: 0 10px;
   align-items: center;
-  min-height: 40px;
-  padding: 0 6px 0 2px;
+  min-height: 48px;
+  padding: 6px 10px;
 }
 
 .book-row-line .volume-toggle {
@@ -4983,13 +4986,19 @@ select.input option {
 }
 
 .book-row-detail {
-  background: rgba(255, 255, 255, 0.03);
-  padding: 6px 8px 8px 36px;
+  background: rgba(0, 0, 0, 0.08);
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius) var(--radius);
+  padding: 8px 10px 10px 36px;
 }
 
 .book-row-plan,
 .book-row-note {
   margin: 0 0 6px;
+}
+
+.book-row > .book-row-note {
+  padding: 0 10px 6px 48px;
 }
 
 .book-row.is-ignored .book-row-title {
@@ -4998,17 +5007,54 @@ select.input option {
 
 @media (max-width: 620px) {
   .book-row-line {
-    grid-template-columns: 22px auto minmax(0, 1fr) auto;
-    gap: 0 6px;
-    padding: 0 2px;
+    grid-template-columns: 22px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "toggle title actions"
+      ". info info";
+    gap: 6px 8px;
+    padding: 8px 10px;
   }
 
-  .book-row-detail {
-    padding-left: 12px;
+  .book-row-line > .volume-toggle { grid-area: toggle; }
+  .book-row-title {
+    grid-area: title;
+    min-width: 0;
+    white-space: normal;
+  }
+
+  .book-row-mid {
+    grid-area: info;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 5px 8px;
+  }
+
+  .book-row-details {
+    flex: 1 1 100px;
+  }
+
+  .book-row-text {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .book-row-actions {
+    grid-area: actions;
+    justify-content: flex-end;
   }
 
   .book-row-actions .btn:not(.btn-icon) {
-    padding: 4px 6px;
+    max-width: 112px;
+    white-space: normal;
+    padding: 6px 8px;
+  }
+
+  .book-row-detail {
+    padding: 8px;
+  }
+
+  .book-row > .book-row-note {
+    padding-left: 10px;
   }
 }
 
