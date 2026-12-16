@@ -2785,3 +2785,27 @@ def test_unqueueable_books_do_not_switch_a_series_followed_in_volumes_to_chapter
     # The slot search for a volume asks for the releases that carry that
     # volume number; a chapter release of the other source is not a book.
     assert database.preferred_missing_releases("manga-1", ["ch-1"]) == []
+
+
+def test_manual_book_recovery_includes_unmonitored_only_in_requested_slots(tmp_path):
+    from tests.test_deletion import manga, chapter
+
+    database = Database(tmp_path / "manual-book-search.sqlite3")
+    database.initialize()
+    database.upsert_manga(manga(), "en", "none")
+    database.upsert_chapters(
+        "manga-1",
+        [chapter("ch-1", "1"), chapter("ch-2", "2"), chapter("ch-3", "3", volume="2")],
+    )
+    assert not database.chapter_recovery_candidates("manga-1", ["ch-1", "ch-2"])
+    chosen = database.chapter_recovery_candidates(
+        "manga-1", ["ch-1", "ch-2"], include_unmonitored=True
+    )
+    assert {row["id"] for row in chosen} == {"ch-1", "ch-2"}
+    assert not database.get_chapter("ch-1")["monitored"]
+    assert not database.chapter_recovery_candidates("manga-1", include_unmonitored=True)
+    database.block_release("ch-1", reason="Previous download failed")
+    chosen = database.chapter_recovery_candidates(
+        "manga-1", ["ch-1", "ch-2"], include_unmonitored=True
+    )
+    assert {row["id"] for row in chosen} == {"ch-2"}
