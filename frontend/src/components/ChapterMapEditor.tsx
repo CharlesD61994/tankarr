@@ -56,8 +56,8 @@ function exactBooks(data: unknown): ExactBook[] {
     seenVolumes.add(volume);
     const chapters = book.chapters.map((value: unknown) => {
       const raw = String(value).trim();
-      const normalized = decimal(raw.replace(/^-/, ""));
-      if (normalized === null || raw.length > 32) throw new Error("Use signed numeric or decimal chapter labels. Export the source chapter list for other labels.");
+      const normalized = /^prologue:[1-9]\d{0,3}$/i.test(raw) ? raw.toLowerCase() : decimal(raw.replace(/^-/, ""));
+      if (normalized === null || raw.length > 32) throw new Error("Use numeric chapter labels or prologue:N.");
       const label = raw.startsWith("-") && normalized !== "0" ? "-" + normalized : normalized;
       if (seenChapters.has(label)) throw new Error("Duplicate chapter " + label);
       seenChapters.add(label);
