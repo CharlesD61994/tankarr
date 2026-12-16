@@ -96,7 +96,7 @@ def is_volume_release(release: dict[str, Any]) -> bool:
 
 def is_chapter_release(release: dict[str, Any]) -> bool:
     return (
-        not is_volume_release(release) and _number(release.get("chapter")) is not None
+        not is_volume_release(release) and (_number(release.get("chapter")) is not None or prologue_index(release.get("chapter")) is not None)
     )
 
 
@@ -162,6 +162,7 @@ def coverage_for_units(
     if prologue:
         chapters = [*prologue, *chapters]
     chapter_numbers: set[int] = set()
+    prologue_numbers = {prologue_index(release.get("chapter")) for release in chapters} - {None}
     for release in chapters:
         number = _number(release["chapter"])
         if number is not None and number == number.to_integral_value():
@@ -179,12 +180,13 @@ def coverage_for_units(
                 volume_numbers.add(number)
             if item.get("downloaded"):
                 owned_volumes += 1
-        elif item.get("downloaded") and _number(item.get("chapter")) is not None:
+        elif item.get("downloaded") and is_chapter_release(item):
             owned_chapters += 1
     from tankarr.catalogue_consensus import count_is_reliable
     from tankarr.series_summary import publication_summary
 
-    chapter_reference = len(chapter_numbers) or None
+    chapter_available = len(chapter_numbers) + len(prologue_numbers)
+    chapter_reference = chapter_available or None
     if publication_summary(manga, metadata)["status"] == "ended":
         chapter_reference = _positive_int(metadata.get("chapter_count"))
         if not count_is_reliable(metadata, "chapter"):
@@ -199,10 +201,10 @@ def coverage_for_units(
     )
     return {
         "chapters": {
-            "available": len(chapter_numbers),
+            "available": chapter_available,
             "expected": chapter_reference,
             "complete": bool(chapter_reference)
-            and len(chapter_numbers) >= chapter_reference,
+            and chapter_available >= chapter_reference,
             "owned": owned_chapters,
         },
         "volumes": {
@@ -736,7 +738,8 @@ def select_releases(
 
     items = [dict(release) for release in releases] if copy else list(releases)
     context = _context(manga)
-    normalized, normalization_dropped = normalize_chapter_releases(items)
+    confirmed_preludes = frozenset(label for label in canonical_labels if prologue_index(label) is not None)
+    normalized, normalization_dropped = normalize_chapter_releases(items, confirmed_preludes)
     coverage = coverage_for_units(
         manga,
         metadata,
