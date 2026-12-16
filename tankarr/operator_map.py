@@ -154,7 +154,7 @@ class OperatorChapterMap:
         )
         catalogue_count = metadata.get("chapter_count")
         source_last = max(observed_labels, key=Decimal, default=None)
-        count_label = canonical_label(catalogue_count)
+        count_label = canonical_label(catalogue_count) or canonical_label(manga.get("last_chapter"))
         suspect_count = bool(
             count_label and source_last and Decimal(source_last) >= 10
             and Decimal(count_label) > Decimal(source_last) * Decimal("1.20")
@@ -166,6 +166,7 @@ class OperatorChapterMap:
                 "provider_last_chapter": manga.get("last_chapter"),
                 "observed_last_chapter": source_last,
                 "observed_distinct_chapters": len(observed_labels),
+                "observed_sources": sorted({str(row.get("source_name") or row.get("provider") or "unknown") for row in releases if str(row.get("release_unit") or "chapter") != "volume"}),
                 "suspect_count": suspect_count,
                 "manual_count": manga.get("expected_count_override")
                     if manga.get("expected_count_unit_override") == "chapter" else None,
@@ -236,7 +237,7 @@ class OperatorChapterMap:
         warnings = []
         if diagnostics["suspect_count"]:
             warnings.append(
-                f"Catalogue reports {diagnostics['catalogue_count']} chapters, but mapped source releases end at {diagnostics['observed_last_chapter']}. The source may be incomplete or the catalogue count may be wrong. Verify the final chapter instead of treating the count as a chapter number."
+                f"Catalogue or provider reports {diagnostics['catalogue_count'] or diagnostics['provider_last_chapter']}, but mapped source releases end at {diagnostics['observed_last_chapter']}. The source may be incomplete or the catalogue count may be wrong. Verify the final chapter instead of treating the count as a chapter number."
             )
         if not labels:
             return warnings
