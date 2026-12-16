@@ -2920,7 +2920,7 @@ class TankarrService:
         )
         unmonitored = 0
         cancelled = 0
-        if decision.action in {"switch", "maintain"}:
+        if decision.action in {"switch", "maintain"} and not self.database.chapter_search_only:
             if decision.action == "switch":
                 self.database.update_manga(
                     manga_id,
@@ -3015,9 +3015,11 @@ class TankarrService:
                     else:
                         eligible.append(row)
                 candidates = eligible
-            else:
+            elif not self.database.chapter_search_only:
                 candidates = self._volume_first_candidates(manga_id, candidates)
             for chapter in candidates:
+                if self.database.chapter_search_only and is_volume_release(chapter):
+                    continue
                 # Persisted indexer offers are visible as releases, but only
                 # registered download providers can turn one into a job.
                 # A torrent/usenet offer must go through its own acquisition
@@ -3670,6 +3672,8 @@ class TankarrService:
                     "pending_volumes": pending_volumes,
                 },
             }
+            if self.database.chapter_search_only:
+                indexed_manga = {**indexed_manga, "series_unit_override": "chapters"}
             chapter_index = build_chapter_index(
                 indexed_manga,
                 metadata,
@@ -3694,6 +3698,8 @@ class TankarrService:
                 else None,
             )
             for slot in chapter_index["slots"]:
+                if self.database.chapter_search_only and slot.get("chapter") is None:
+                    continue
                 if slot.get("replaceable") and slot["monitored"]:
                     # A hand-built book off the edition's size: the shelf
                     # keeps it, the hunt looks for the edition's own copy.

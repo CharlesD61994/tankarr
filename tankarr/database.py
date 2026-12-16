@@ -1036,6 +1036,9 @@ class Database:
         # Settings.enforce_complete_volumes, kept in sync by the app wiring:
         # the job gates below enforce it whichever path asks for a download.
         self.enforce_complete_volumes = False
+        # This custom deployment pins acquisition to chapters, independently
+        # of the format used to group or assemble the library.
+        self.chapter_search_only = False
 
     def _open(self) -> sqlite3.Connection:
         # A pooled connection is handed to whichever thread asks next, one at
@@ -4238,7 +4241,9 @@ class Database:
                 for release in self.list_all_chapters(manga_id):
                     rejected(release, "The library is explicitly marked up to date")
             return []
-        if self.enforce_complete_volumes:
+        if self.chapter_search_only:
+            unit_override = "chapters"
+        if self.enforce_complete_volumes and not self.chapter_search_only:
             # Complete volumes only: explicit chapter recovery has nothing to
             # offer, and every other search selects books, even for a series
             # whose unit would otherwise be chapters, so a book is never
@@ -4440,7 +4445,7 @@ class Database:
                 else row
                 for row in chapters
             ]
-        if _unit_info["unit"] == "volumes" and operator_volumes:
+        if _unit_info["unit"] == "volumes" and operator_volumes and not self.chapter_search_only:
             owned_books = {
                 volume
                 for release in all_chapters
@@ -7776,6 +7781,8 @@ class Database:
             ).fetchone()
             if chapter is None or str(chapter["manga_id"]) != manga_id:
                 raise KeyError(chapter_id)
+            if self.chapter_search_only and is_volume_release(dict(chapter)):
+                raise ValueError("Chapter-only acquisition: whole-volume downloads are disabled")
             refusal = self._volumes_only_refusal(connection, manga_id, chapter)
             if refusal:
                 raise VolumesOnlyRefusal(refusal)

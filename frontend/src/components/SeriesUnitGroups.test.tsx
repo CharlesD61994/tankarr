@@ -175,8 +175,7 @@ it("puts the primary action on the row and the rest behind the menu", () => {
   const missing = book("3", [chapter("4")], { plan_state: "missing" });
   const { actions } = view(data([assemble, owned, missing]));
   expect(screen.queryByRole("button", { name: "Assemble book 1" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Automatically search book 1" }));
-  expect(actions.onAutomaticSearchBook).toHaveBeenCalledWith(assemble);
+  expect(screen.queryByRole("button", { name: "Automatically search book 1" })).toBeNull();
   expect(screen.getByRole("link", { name: "Read book 2 in Stump" }).getAttribute("href")).toBe("https://reader.example/book/owned-book");
   fireEvent.change(screen.getByLabelText("Monitoring for book 2"), { target: { value: "ignored" } });
   expect(actions.onSetBookMonitoring).toHaveBeenCalledWith(owned, "ignored");

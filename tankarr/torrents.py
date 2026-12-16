@@ -65,6 +65,16 @@ DISCOVERY_SERIES_ID = "__add_new__"
 logger = logging.getLogger(__name__)
 
 
+def _is_chapter_search_result(release: dict[str, Any]) -> bool:
+    if str(release.get("provider") or "").casefold() == DIRECT_PROVIDER:
+        return False
+    return classify_release(
+        title=str(release.get("title") or ""),
+        pages=release.get("pages"),
+        size_bytes=release.get("size_bytes"),
+    ).kind == "chapter"
+
+
 class TorrentManager:
     """Coordinate indexer releases through qBittorrent and library import."""
 
@@ -646,6 +656,8 @@ class TorrentManager:
             )
         search_query = " ".join((query or manga["title"]).split()).strip()
         wanted_sources = set(sources or ("prowlarr", DIRECT_PROVIDER))
+        if getattr(self.database, "chapter_search_only", False):
+            wanted_sources.intersection_update({"prowlarr"})
         prowlarr_available = bool(
             "prowlarr" in wanted_sources
             and self.prowlarr.enabled
@@ -683,6 +695,8 @@ class TorrentManager:
                 return []
             normalized: list[dict[str, Any]] = []
             for item in batch:
+                if getattr(self.database, "chapter_search_only", False) and not _is_chapter_search_result(item):
+                    continue
                 normalized.append(dict(item))
             source_counts[source] = len(normalized)
             return normalized
@@ -778,6 +792,8 @@ class TorrentManager:
         releases = await self.prowlarr.search(
             normalized_query, normalized_language, limit=limit
         )
+        if getattr(self.database, "chapter_search_only", False):
+            releases = [release for release in releases if _is_chapter_search_result(release)]
         now = asyncio.get_running_loop().time()
         for release in releases:
             self._release_cache[
@@ -832,6 +848,8 @@ class TorrentManager:
         with the same info hash.
         """
 
+        if getattr(self.database, "chapter_search_only", False) and not _is_chapter_search_result(payload):
+            raise ValueError("Chapter-only acquisition: whole-volume releases are disabled")
         provider = str(payload.get("provider") or "prowlarr").casefold()
         release_id = str(payload.get("id") or "")
         info_hash = str(payload.get("info_hash") or "").casefold()
@@ -899,6 +917,8 @@ class TorrentManager:
         if cached is None or now - cached[0] > 900:
             raise ValueError("Search releases again before selecting this result")
         release = dict(cached[1])
+        if getattr(self.database, "chapter_search_only", False) and not _is_chapter_search_result(release):
+            raise ValueError("Chapter-only acquisition: whole-volume releases are disabled")
         existing = self.database.get_torrent_download_by_hash(release["info_hash"])
         if existing is not None:
             if existing["manga_id"] != manga_id:

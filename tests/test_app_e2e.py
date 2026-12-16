@@ -1612,6 +1612,7 @@ def test_automatic_book_search_recovers_only_missing_mapped_chapters(tmp_path: P
         "book-search-3", "book-search-4",
     }
     assert app.state.worker.enqueue.await_count == 2
+    app.state.monitor._hunt_missing_volumes.assert_not_awaited()
 
 
 def test_book_loupe_queues_only_selected_chapters_without_whole_book_search(tmp_path: Path):

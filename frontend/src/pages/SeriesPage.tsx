@@ -223,9 +223,6 @@ export default function SeriesPage({ id }: { id: string }) {
   const [metadataRefreshing, setMetadataRefreshing] = useState(false);
   const [metadataRefreshNotice, setMetadataRefreshNotice] = useState<MetadataRefreshNotice | null>(null);
   const [descriptionOpen, setDescriptionOpen] = useState(false);
-  const [seriesPackSearchId, setSeriesPackSearchId] = useState<string | null>(null);
-  const seriesPackSearchOpen = seriesPackSearchId === id;
-  useEffect(() => setSeriesPackSearchId(null), [id]);
   const [fileDeletion, setFileDeletion] = useState<FileDeletionTarget | null>(null);
   const [chapterSearch, setChapterSearch] = useState<ChapterSearchTarget | null>(null);
   const activeJobsRef = useRef(false);
@@ -865,16 +862,6 @@ export default function SeriesPage({ id }: { id: string }) {
                 {searchMissingRunning ? <Spinner /> : <Icon name="search" />}
                 {searchMissingRunning ? t("Searching Missing…") : t("Search Missing")}
               </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={busy}
-                aria-expanded={seriesPackSearchOpen}
-                title={t("Search Prowlarr manually for whole-series and multi-volume packs")}
-                onClick={() => setSeriesPackSearchId((value) => value === id ? null : id)}
-              >
-                <Icon name="search" /> {t("Series Pack Search")}
-              </button>
             </>
           ) : null}
           <button type="button" className="btn" disabled={busy} onClick={() => setShowEdit(true)}>
@@ -910,15 +897,6 @@ export default function SeriesPage({ id }: { id: string }) {
           </button>
         </div>
       </div>
-
-      {seriesPackSearchOpen && manga.id === id ? (
-        <SeriesPackSearchPanel
-          key={`pack-search:${manga.id}`}
-          manga={manga}
-          open
-          onClose={() => setSeriesPackSearchId(null)}
-        />
-      ) : null}
 
       <SeriesSourcePicker key={`source-picker:${manga.id}`} manga={manga} onChanged={() => void load(true)} />
 

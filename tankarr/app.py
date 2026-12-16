@@ -548,7 +548,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ensure_login(settings)
     database.provider_priority = settings.provider_priority_order
     database.source_ranking = settings.source_ranking
-    database.enforce_complete_volumes = settings.enforce_complete_volumes
+    # This branch stores assembled books but never searches for book releases.
+    database.chapter_search_only = True
+    settings.enforce_complete_volumes = False
+    settings.book_upgrade_enabled = False
+    database.enforce_complete_volumes = False
 
     def retire_stale_suwayomi_identities() -> None:
         if not settings.suwayomi_enabled:
@@ -4042,13 +4046,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             direct_releases = release_sources.releases_for_slot(
                 manga_id, chapter=request.chapter, volume=request.volume
             )
+            if database.chapter_search_only:
+                if request.chapter is None:
+                    group = next(
+                        (book for book in load_series_units(database, manga_id)["books"]
+                         if canonical_number(book["volume"]) == canonical_number(request.volume)),
+                        None,
+                    )
+                    direct_releases = [
+                        row for slot in (group or {}).get("chapters", [])
+                        for row in slot.get("releases", [])
+                    ] if group and group.get("exact") else []
+                direct_releases = [
+                    row for row in direct_releases if not series_unit.is_volume_release(row)
+                ]
             query = " ".join(
                 item
                 for item in (
                     str(manga["title"]),
                     f"chapter {request.chapter}" if request.chapter else None,
                     f"volume {request.volume}"
-                    if request.volume and request.chapter is None
+                    if request.volume and request.chapter is None and not database.chapter_search_only
                     else None,
                 )
                 if item
@@ -4062,7 +4080,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
             if manga["preferred_language"] == "en" and (
                 prowlarr.enabled and prowlarr.configured
-            ):
+            ) and (request.chapter is not None or not database.chapter_search_only):
                 try:
                     torrent_result = await torrents.search(manga_id, query, limit=50)
                     has_chapter_match = request.chapter is not None and any(
@@ -4070,7 +4088,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         == canonical_number(request.chapter)
                         for item in torrent_result["results"]
                     )
-                    if request.chapter and request.volume and not has_chapter_match:
+                    if request.chapter and request.volume and not has_chapter_match and not database.chapter_search_only:
                         volume_query = f"{manga['title']} volume {request.volume}"
                         volume_result = await torrents.search(
                             manga_id, volume_query, limit=50
@@ -4127,6 +4145,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         manga_id: str, volume: str, manga: dict, response: dict, *, chapters_only: bool = False
     ):
         """Search a book, or only its selected missing chapters on explicit request."""
+        chapters_only = chapters_only or database.chapter_search_only
         number = canonical_number(volume)
         units = load_series_units(database, manga_id)
         group = next(
@@ -5320,6 +5339,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def put_app_settings(changes: dict[str, object]):
         metadata_was_enabled = settings.metadata_enabled
         monitor_was_enabled = settings.monitor_enabled
+        if database.chapter_search_only and any(
+            str(changes.get(key, False)).casefold() in {"true", "1", "yes", "on"}
+            for key in ("enforce_complete_volumes", "book_upgrade_enabled")
+        ):
+            raise HTTPException(status_code=400, detail="Chapter-only acquisition: book searching is disabled")
         try:
             applied = update_settings(settings, database, changes)
         except ValueError as exc:

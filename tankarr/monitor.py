@@ -1340,7 +1340,7 @@ class ReleaseMonitor:
         is searched at most once per cooldown, a few series per pass.
         """
 
-        if not getattr(self.settings, "book_upgrade_enabled", False):
+        if getattr(self.database, "chapter_search_only", False) or not getattr(self.settings, "book_upgrade_enabled", False):
             return 0
         torrents = self.torrents
         if torrents is None or not (
@@ -1525,8 +1525,12 @@ class ReleaseMonitor:
 
         manga_id = str(entry["manga"]["id"])
         if entry.get("no_sources"):
+            if getattr(self.database, "chapter_search_only", False):
+                return {"grabbed": 0, "searched": 0}
             return await self._recover_series_without_sources(manga_id)
         rows = list(entry.get("chapters") or [])
+        if getattr(self.database, "chapter_search_only", False):
+            rows = [row for row in rows if row.get("chapter") is not None]
         # The Wanted snapshot predates queue_missing. A configured provider
         # is not proof that acquisition succeeded: check the resulting jobs.
         active_slots = {
@@ -1695,6 +1699,8 @@ class ReleaseMonitor:
         obtainable anywhere Tankarr can reach.
         """
 
+        if getattr(self.database, "chapter_search_only", False):
+            return {"grabbed": 0, "searched": 0}
         from tankarr.volume_hunt import _title_leads
         from tankarr.wanted_recovery import (
             AMBIGUOUS,
@@ -1987,6 +1993,9 @@ class ReleaseMonitor:
                 detail="; ".join(errors[:2]) if outcome == ERROR else reason,
             )
 
+        if getattr(self.database, "chapter_search_only", False):
+            return {"grabbed": 0}
+
         # A chapter nobody scanned separately is often inside a book somebody
         # released. Only the catalogue's chapter↔volume map may say which one:
         # a volume number written in a chapter title is a hint, not a fact.
@@ -2123,6 +2132,8 @@ class ReleaseMonitor:
         chapter; without a map, every book not on disk is a candidate.
         """
 
+        if getattr(self.database, "chapter_search_only", False):
+            return {"grabbed": [], "errors": [], "searched_volumes": []}
         torrents = self.torrents
         if torrents is None or not (
             (torrents.prowlarr.enabled and torrents.prowlarr.configured)
@@ -2199,6 +2210,8 @@ class ReleaseMonitor:
     ) -> dict[str, Any]:
         """Search the indexers for these books, by every title the work has."""
 
+        if getattr(self.database, "chapter_search_only", False):
+            return {"grabbed": [], "errors": [], "searched_volumes": []}
         from tankarr.volume_hunt import hunt_volumes
 
         torrents = self.torrents
