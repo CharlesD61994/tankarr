@@ -404,7 +404,8 @@ def reconcile_numbering(
             current = decisions[str(release["id"])]
             if (
                 str(release["id"]) in stable_owned
-                or current["numbering_method"] in {"special_title", "canonical_decimal"}
+                or current["numbering_method"] == "special_title"
+                or prologue_index(current.get("canonical_chapter")) is not None
             ):
                 continue
             source_number = _integer(decisions[str(release["id"])]["source_chapter"])
