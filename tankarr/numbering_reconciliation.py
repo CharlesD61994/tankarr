@@ -13,10 +13,12 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from tankarr.chapter_mapping import canonical_number
+from tankarr.chapter_map import prologue_index
 from tankarr.source_numbering import (
     is_season_zero_episode,
     is_side_story,
     is_special_title,
+    numbered_prologue,
     title_number,
 )
 
@@ -325,6 +327,25 @@ def reconcile_numbering(
                 evidence={"title": str(release.get("title") or "")},
             )
         label = canonical_number(source)
+        # A confirmed prologue has its own namespace. The source's raw
+        # episode index may be an ordinary integer, and must stay unchanged.
+        ordinal = numbered_prologue(release.get("title"))
+        alias = re.fullmatch(r"0([a-z])", label or "", re.I)
+        if ordinal is None and alias:
+            ordinal = ord(alias.group(1).lower()) - ord("a") + 1
+        if ordinal is None:
+            ordinal = prologue_index(label)
+        prelude = f"prologue:{ordinal}" if ordinal else None
+        if prelude in canonical_labels:
+            decisions[str(release["id"])] = _decision(
+                release, prelude, status="mapped", method="canonical_decimal",
+                confidence=1.0, evidence={"confirmed_prologue": ordinal, "title": str(release.get("title") or "")},
+            )
+            continue
+        # Do not let a provider's numeric index make an explicitly named
+        # prologue into an ordinary chapter merely because that number is mapped.
+        if ordinal is not None:
+            continue
         if label is not None and label in canonical_labels:
             decisions[str(release["id"])] = _decision(
                 release,
@@ -383,7 +404,7 @@ def reconcile_numbering(
             current = decisions[str(release["id"])]
             if (
                 str(release["id"]) in stable_owned
-                or current["numbering_method"] == "special_title"
+                or current["numbering_method"] in {"special_title", "canonical_decimal"}
             ):
                 continue
             source_number = _integer(decisions[str(release["id"])]["source_chapter"])
