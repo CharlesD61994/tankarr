@@ -133,12 +133,12 @@ def _canonical_label(raw: str) -> str:
         number = Decimal(raw)
     except (InvalidOperation, ValueError):
         return raw.casefold()
-    if not number.is_finite() or number < 0:
+    if not number.is_finite():
         return raw.casefold()
     normalized = format(number, "f")
     if "." in normalized:
         normalized = normalized.rstrip("0").rstrip(".")
-    return normalized or "0"
+    return "0" if number == 0 else normalized or "0"
 
 
 def _decimal(value: object) -> Decimal | None:
@@ -1246,6 +1246,10 @@ def build_chapter_index(
             if volume not in owned_volume_numbers and volume not in operator_map:
                 continue
             for label in mapped_chapters:
+                if label.startswith("-") and label in operator_labels:
+                    if not any(slot["chapter"] == label for slot in canonical_slots):
+                        canonical_slots.append(_slot(key=f"chapter:{label}", chapter=label, volume=volume, releases=[release for release in all_releases if not is_volume_release(release) and canonical_number(release.get("chapter")) == label], expected=True, special=False, evidence="operator_map", monitor_mode=monitor_mode))
+                    continue
                 number = _decimal(label)
                 if number is None:
                     continue
@@ -1444,12 +1448,13 @@ def build_chapter_index(
         for release in all_releases:
             if (
                 not is_volume_release(release)
-                and (number := _decimal(release.get("chapter"))) is not None
+                and ((number := _decimal(release.get("chapter"))) is not None or canonical_number(release.get("chapter")) in operator_labels)
             ):
                 all_numeric[("", canonical_number(release["chapter"]))].append(release)
                 part = canonical_number(release["chapter"])
                 if (
                     part not in canonical_decimals
+                    and number is not None
                     and number != number.to_integral_value()
                 ):
                     part_labels_by_base[str(int(number))].add(part)
@@ -1723,6 +1728,7 @@ def build_chapter_index(
         and closed_labels
         and (
             expected_chapter_total is None or expected_chapter_total == len(read_labels)
+            or (manual_expected_count is None and set(operator_map) == set(read_books))
         )
     ):
         slots = [
@@ -1740,6 +1746,8 @@ def build_chapter_index(
         sequence_basis = "complete_read_map"
         expected_chapter_total = len(read_labels)
         expected_chapter_source = "complete read chapter map"
+        reference_kind = "manual"
+        applied_frontier = max(Decimal(label) for label in closed_labels)
 
     if reference_kind == "available" and not volume_sequence_mode:
         for slot in slots:
