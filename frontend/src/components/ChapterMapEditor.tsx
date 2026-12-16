@@ -44,7 +44,7 @@ function validatedRows(rows: ChapterMapBoundary[]): ChapterMapBoundary[] {
   return result;
 }
 
-type Preview = { kind: "save" | "remove"; result: ChapterMapPreview; boundaries: ChapterMapBoundary[] };
+type Preview = { kind: "save" | "remove"; result: ChapterMapPreview; boundaries: ChapterMapBoundary[]; lastChapter?: string };
 
 export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
   mangaId: string;
@@ -54,6 +54,7 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
 }) {
   const [saved, setSaved] = useState<ChapterMapState | null>(null);
   const [rows, setRows] = useState<ChapterMapBoundary[]>([]);
+  const [lastChapter, setLastChapter] = useState("");
   const [fromSuggestions, setFromSuggestions] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState<"load" | "preview" | "save" | null>("load");
@@ -80,6 +81,7 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
       const result = await api.chapterMap(mangaId, controller.signal);
       if (current !== version.current) return;
       setSaved(result);
+      setLastChapter("");
       setRows(result.boundaries.length ? result.boundaries : result.suggestions);
       setFromSuggestions(!result.boundaries.length && result.suggestions.length > 0);
     } catch (caught) {
@@ -109,10 +111,13 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
     setBusy("preview");
     try {
       const boundaries = kind === "save" ? validatedRows(rows) : [];
+      const end = kind === "save" && lastChapter.trim() ? decimal(lastChapter) : undefined;
+      if (end === null) throw new Error("Enter a valid last chapter.");
+      if (end && compareDecimal(end, boundaries.at(-1)!.first_chapter) < 0) throw new Error("The last chapter must not precede the last book.");
       const result = kind === "save"
-        ? await api.previewChapterMap(mangaId, boundaries, controller.signal)
+        ? await api.previewChapterMap(mangaId, boundaries, controller.signal, ...(end ? [end] as const : []))
         : await api.previewChapterMapRemoval(mangaId, controller.signal);
-      if (current === version.current) setPreview({ kind, result, boundaries });
+      if (current === version.current) setPreview({ kind, result, boundaries, lastChapter: end });
     } catch (caught) {
       if (current === version.current) setError(caught instanceof Error ? caught.message : String(caught));
     } finally { if (current === version.current) setBusy(null); }
@@ -127,9 +132,22 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
     setError(null);
     try {
       const result = preview.kind === "save"
-        ? await api.saveChapterMap(mangaId, preview.boundaries, preview.result.confirmation_snapshot, controller.signal)
+        ? await api.saveChapterMap(mangaId, preview.boundaries, preview.result.confirmation_snapshot, controller.signal, ...(preview.lastChapter ? [preview.lastChapter] as const : []))
         : await api.removeChapterMap(mangaId, preview.result.confirmation_snapshot, controller.signal);
-      if (current === version.current) await onSaved(result);
+      if (current !== version.current) return;
+      const persisted = await api.chapterMap(mangaId, controller.signal);
+      if (current !== version.current) return;
+      const expected = preview.kind === "save" ? preview.boundaries : [];
+      const matches = (actual: ChapterMapBoundary[]) =>
+        actual.length === expected.length && actual.every((row, index) =>
+          decimal(row.volume) === expected[index].volume &&
+          decimal(row.first_chapter) === expected[index].first_chapter);
+      if (!matches(result.boundaries) || !matches(persisted.boundaries)) {
+        setPreview(null);
+        setError(t("The saved book boundaries could not be verified. Your draft has been kept. Preview and save again."));
+        return;
+      }
+      await onSaved(result);
     } catch (caught) {
       if (current !== version.current) return;
       if (caught instanceof ApiError && caught.status === 409) {
@@ -157,9 +175,13 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
     {!saved && busy === "load" ? <Spinner /> : null}
     {!saved && error ? <button type="button" className="btn" onClick={() => void load()}>{t("Retry loading boundaries")}</button> : null}
     {saved ? <>
-      {!preview ? saved.last_known_chapter !== null ? <p>{t("Last known canonical chapter:")} <strong>{saved.last_known_chapter}</strong></p> : <p className="banner banner-warn">{t("The last canonical chapter is not known. A complete boundary map cannot be confirmed yet.")}</p> : null}
+      {!preview ? saved.last_known_chapter !== null ? <p>{t("Last known canonical chapter:")} <strong>{saved.last_known_chapter}</strong></p> : <p className="banner banner-warn">{t("The last canonical chapter is not known. Enter the verified final chapter to confirm a complete map.")}</p> : null}
       {warnings.map((warning) => <p key={warning} className="banner banner-warn">{warning}</p>)}
       {!preview ? <>
+        <label>{t("Last chapter (optional override)")}
+          <input className="input" type="number" min="0" step="any" value={lastChapter} onChange={(event) => { edit(rows); setLastChapter(event.target.value); }} placeholder={saved.last_known_chapter ?? ""} />
+        </label>
+        <p className="muted small">{t("Enter the verified final chapter if the catalogue is incomplete. Leave blank to keep the saved or known final chapter.")}</p>
         <p><StatusPill kind={fromSuggestions ? "warn" : saved.boundaries.length ? "info" : "muted"}>{fromSuggestions ? t("Catalogue suggestions — not verified") : saved.boundaries.length ? t("Operator boundaries") : t("No book boundaries yet")}</StatusPill></p>
         <div className="data-table-frame"><table className="table responsive-list-table"><thead><tr><th>{t("Book")}</th><th>{t("First chapter")}</th><th>{t("Actions")}</th></tr></thead><tbody>
           {rows.map((row, index) => <tr key={index}>
@@ -186,7 +208,11 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
                   if (!row || typeof row !== "object" || typeof row.volume !== "string" || typeof row.first_chapter !== "string") throw new Error("Boundary numbers must be strings");
                   return { volume: row.volume, first_chapter: row.first_chapter };
                 });
+                const endValue = parsed && typeof parsed === "object" && "last_chapter" in parsed ? parsed.last_chapter : undefined;
+                const importedEnd = endValue === undefined ? "" : decimal(String(endValue));
+                if (importedEnd === null) throw new Error("Invalid last_chapter in map JSON");
                 edit(validatedRows(imported));
+                setLastChapter(importedEnd);
                 setFromSuggestions(false);
               } catch (caught) { if (current === version.current) setError(String(caught)); }
             }} />
