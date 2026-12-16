@@ -267,6 +267,8 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
             <details><summary>{t("Review extracted chapters")}</summary>
               {wikiResult.books.map(book => <p key={book.volume}><strong>{t("Book")} {book.volume}:</strong> {book.chapters.join(", ")}</p>)}
             </details>
+            {wikiResult.resolved_duplicates?.length ? <details open><summary>{t("Source title matches")}</summary>{wikiResult.resolved_duplicates.map((entry, i) => <p key={i}>{t("Book")} {entry.volume}: {entry.description} → {entry.matched_label}</p>)}</details> : null}
+            {wikiResult.duplicate_entries?.length ? <details open><summary>{t("Conflicting chapter entries")}</summary>{wikiResult.duplicate_entries.map((entry, i) => <p key={i}>{t("Book")} {entry.volume}: {entry.description}</p>)}</details> : null}
             {wikiResult.unresolved.length ? <details><summary>{t("Unrecognized entries")} ({wikiResult.unresolved_count})</summary>
               {wikiResult.unresolved.map((item, i) => <p key={i}>{t("Book")} {item.volume}: {item.description}</p>)}
             </details> : null}
@@ -276,7 +278,13 @@ export default function ChapterMapEditor({ mangaId, title, onClose, onSaved }: {
                 edit([]); setExactDraft(JSON.stringify({books}, null, 2)); setLastChapter(""); setFromSuggestions(false);
               } catch (caught) {setError(String(caught));}
             }}>{t("Use as exact book map draft")}</button>
-            {!wikiResult.can_import ? <p>{t("This result is incomplete or conflicts with the selected edition. No map has been imported.")}</p> : null}
+            {!wikiResult.can_import ? <>
+              <p>{t("This result is incomplete or conflicts with the selected edition. No map has been imported.")}</p>
+              <button type="button" className="btn" disabled={busy !== null || wikiBusy} onClick={() => {
+                edit([]); setExactDraft(JSON.stringify({books: wikiResult.books}, null, 2)); setLastChapter(""); setFromSuggestions(false);
+              }}>{t("Open draft to resolve conflicts manually")}</button>
+              <p className="small">{t("Duplicate labels must still be resolved before preview or save. Do not invent labels or remove chapters just to bypass validation.")}</p>
+            </> : null}
           </div> : null}
         </section>
         <div className="toolbar-group">
