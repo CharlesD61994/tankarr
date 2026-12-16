@@ -278,6 +278,37 @@ async def _bounded_get(client, url, params=None):
     return bytes(chunks)
 
 
+def _article_title_candidates(title):
+    # MediaWiki normalizes the first character only. Do not use a source's
+    # all-uppercase display title verbatim as part of an article title.
+    title = " ".join(title.replace("_", " ").split())
+    variants = [title.title(), title.capitalize(), title] if title.isupper() else [title, title.title(), title.capitalize()]
+    return list(dict.fromkeys(variants))
+
+
+def _title_key(value):
+    return " ".join(value.replace("_", " ").split()).casefold()
+
+
+async def _resolve_article(client, lang, article):
+    """Use MediaWiki search to resolve the exact title regardless of casing.
+
+    Never silently accept an unrelated search hit or a different edition.
+    """
+    payload = json.loads(await _bounded_get(
+        client, f"https://{lang}.wikipedia.org/w/api.php",
+        {"action": "query", "list": "search", "srsearch": article,
+         "srnamespace": "0", "srlimit": "5", "srprop": "",
+         "format": "json", "formatversion": "2"},
+    ))
+    key = _title_key(article)
+    for hit in payload.get("query", {}).get("search", []):
+        candidate = hit.get("title", "")
+        if _title_key(candidate) == key:
+            return candidate
+    return article
+
+
 async def find_wikipedia_book_map(title, expected_books=None, page=None, language=None):
     # Known hosts only, no arbitrary URL fetches or redirects to third parties.
     title = str(title).strip()[:180]
@@ -290,19 +321,39 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
     else:
         # Prefer the single French article before the English volume index,
         # which sometimes links to several chapter-list subpages.
-        candidates = [
-            ("fr", f"Liste des chapitres de {title}"),
-            ("en", f"List of {title} chapters"),
-            ("en", f"List of {title} volumes"),
-            ("fr", f"Liste des volumes de {title}"),
-        ]
+        candidates = list(dict.fromkeys(
+            (lang, pattern.format(name=name))
+            for lang, pattern in (
+                ("fr", "Liste des chapitres de {name}"),
+                ("en", "List of {name} chapters"),
+                ("en", "List of {name} volumes"),
+                ("fr", "Liste des volumes de {name}"),
+            )
+            for name in _article_title_candidates(title)
+        ))
     best = None
     attempts = []
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(6.0), follow_redirects=False,
         headers={"User-Agent": "Tankarr/1.0 (manga book-map lookup; https://github.com/CharlesD61994/tankarr)"},
     ) as client:
+        visited = set()
         for lang, article in candidates:
+            key = (lang, _title_key(article))
+            if key in visited:
+                continue
+            original_article = article
+            try:
+                article = await _resolve_article(client, lang, article)
+            except (httpx.HTTPError, ValueError):
+                # Search is a convenience, not a dependency. Try the direct
+                # normalized title when MediaWiki search is unavailable.
+                article = original_article
+            resolved = article != original_article
+            if resolved:
+                attempts.append(f"{lang}: resolved {original_article} to {article}")
+            # Only mark the case-folded title visited when search actually
+            # resolves it, or the article is found (see below).
             # Try the source template first: much smaller than expanded
             # HTML and unaffected by nested/row-spanning table layouts.
             parsed = {}
@@ -319,6 +370,7 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
                         attempts.append(f"{lang}: {article} ({prop}): {payload.get('error', {}).get('code', 'missing content')}")
                         continue
                     parsed = candidate
+                    visited.add(key)
                     article_title = str(candidate.get("title") or article)
                     prefix = re.sub(r"^(?:List of |Liste des chapitres de |Liste des volumes de )", "", article_title, flags=re.I)
                     prefix = re.sub(r"\s+(?:chapters|volumes)(?:\s.*)?$", "", prefix, flags=re.I)
@@ -339,11 +391,14 @@ async def find_wikipedia_book_map(title, expected_books=None, page=None, languag
                     page_url = f"{host}/wiki/{quote(article.replace(' ', '_'), safe='')}"
                     html = (await _bounded_get(client, page_url)).decode("utf-8", errors="replace")
                     result = parse_volume_lists(html, title)
+                    visited.add(key)
                     attempts.append(f"{lang}: {article} (HTML page): {len(result['books'])} books")
                 except httpx.HTTPStatusError as exc:
                     attempts.append(f"{lang}: {article} (HTML page): HTTP {exc.response.status_code}")
                 except (httpx.HTTPError, ValueError) as exc:
                     attempts.append(f"{lang}: {article} (HTML page): {type(exc).__name__}")
+            if resolved:
+                visited.add(key)
             if not result["books"]:
                 continue
             parsed_title = str(parsed.get("title") or article)
