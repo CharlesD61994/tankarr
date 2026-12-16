@@ -477,6 +477,7 @@ export type ChapterMapState = {
   boundaries: ChapterMapBoundary[];
   suggestions: ChapterMapBoundary[];
   last_known_chapter: string | null;
+  saved_last_chapter?: string | null;
   warnings: string[];
   revision: string;
 };
