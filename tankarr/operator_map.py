@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import JSONResponse
 
 from tankarr.chapter_map import (
     MapEntry,
@@ -255,7 +256,10 @@ class OperatorChapterMap:
         old_rows = {row["volume"]: row for row in boundaries_of(saved)}
         operator = []
         if boundaries is not None:
-            known_end = inputs["known"][-1] if inputs["known"] else None
+            explicit_end = canonical_label(last_chapter) if last_chapter is not None else None
+            if last_chapter is not None and explicit_end is None:
+                raise ValueError("Invalid final chapter")
+            known_end = explicit_end or (inputs["known"][-1] if inputs["known"] else None)
             # Validate submitted ordering/precision before merging. Unchanged
             # saved rows remain admissible when current source coverage shrinks.
             submitted = []
@@ -279,7 +283,7 @@ class OperatorChapterMap:
             last = max(
                 [*(inputs["known"] or []), *saved_labels], key=Decimal, default=None
             )
-            entries_from_boundaries(boundaries, last_chapter=last)
+            entries_from_boundaries(boundaries, last_chapter=explicit_end or last)
             merged = dict(old_rows) if mode == "merge" else {}
             merged.update((row["volume"], row) for row in submitted)
             rows = sorted(merged.values(), key=lambda row: Decimal(row["volume"]))
@@ -297,15 +301,10 @@ class OperatorChapterMap:
                 if final_saved and rows[-1]["volume"] == next(reversed(old_rows))
                 else allowed_end
             )
-            if last_chapter is not None:
-                end = canonical_label(last_chapter)
-                if (
-                    end is None
-                    or allowed_end is None
-                    or Decimal(end) > Decimal(allowed_end)
-                ):
-                    raise ValueError("The final chapter is beyond the known edition")
-                last = end
+            if explicit_end is not None:
+                # A confirmed edition map is authoritative, even before a provider
+                # has returned its catalogue. The expansion limits still apply.
+                last = explicit_end
             operator = entries_from_boundaries(
                 rows,
                 last_chapter=last,
@@ -414,6 +413,13 @@ class OperatorChapterMap:
                 )
             self.database.replace_chapter_map(manga_id, "operator", entries)
             current = self._inputs(manga_id)
+            persisted = [entry for entry in current["entries"] if entry.source == "operator"]
+            if boundaries_of(persisted) != boundaries_of(entries) or {
+                (entry.volumes, entry.chapters, entry.exact) for entry in persisted
+            } != {
+                (entry.volumes, entry.chapters, entry.exact) for entry in entries
+            }:
+                raise StaleChapterMap("The saved map could not be verified; no changes were committed.")
             response.update(self._response(current))
             response["chapter_index"] = build_chapter_index(
                 current["manga"],
@@ -434,7 +440,8 @@ def register_chapter_map_routes(
     @app.get("/api/manga/{manga_id}/chapter-map")
     async def get_chapter_map(manga_id: str):
         try:
-            return await asyncio.to_thread(editor.read, manga_id)
+            result = await asyncio.to_thread(editor.read, manga_id)
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
         except KeyError as exc:
             raise HTTPException(404, "Series not found") from exc
 
