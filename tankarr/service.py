@@ -2960,6 +2960,7 @@ class TankarrService:
         *,
         explicit_chapter: bool = False,
         explain: dict[str, list[str]] | None = None,
+        include_unmonitored: bool = False,
     ) -> list[dict[str, Any]]:
         """Select candidates and create jobs atomically against delete operations.
 
@@ -2988,6 +2989,7 @@ class TankarrService:
                     chapter_ids,
                     explain=explain,
                     downloadable=self.can_download_release,
+                    include_unmonitored=include_unmonitored,
                 )
             else:
                 candidates = self.database.preferred_download_candidates(
