@@ -180,3 +180,28 @@ def test_no_inference_from_incomplete_prefix():
     html = "<table>" + volume(2, ["Unnumbered", "1. A"]) + "</table>"
     result = parse_volume_lists(html, "Example")
     assert not result["inferred_prologues"]
+
+
+
+def test_french_explicit_initial_numbering_reset():
+    html = "<table>" + volume(1, ["Chapitre 1 - A", "Chapitre 2 - B"]) + volume(2, ["Chapitre 3 - C", "001 Main", "002 Next"]) + "</table>"
+    result = parse_volume_lists(html, "Example")
+    assert result["books"] == [
+        {"volume": "1", "chapters": ["prologue:1", "prologue:2"]},
+        {"volume": "2", "chapters": ["prologue:3", "1", "2"]},
+    ]
+    assert not result["duplicates"]
+
+
+def test_english_grouped_initial_episode_titles():
+    html = "<table>" + volume(1, ['"Story (1–3)" (other text)']) + volume(2, ['"Story (4–5)"', '001. "Main"', '205.5. "Decimal"']) + "</table>"
+    result = parse_volume_lists(html, "Example")
+    assert result["books"] == [
+        {"volume": "1", "chapters": ["prologue:1", "prologue:2", "prologue:3"]},
+        {"volume": "2", "chapters": ["prologue:4", "prologue:5", "1", "205.5"]},
+    ]
+
+
+def test_numbered_prefix_without_restart_stays_numeric():
+    html = "<table>" + volume(1, ["Chapitre 1 - A", "Chapitre 2 - B"]) + "</table>"
+    assert parse_volume_lists(html, "Example")["books"][0]["chapters"] == ["1", "2"]
