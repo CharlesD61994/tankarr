@@ -669,3 +669,73 @@ def test_a_whole_mapped_beside_its_own_parts_is_covered_by_them(complete_book):
         "55.2",
         "56",
     ]
+
+
+@pytest.mark.asyncio
+async def test_cover_save_preserves_assembled_book_receipt_and_provenance(
+    complete_book,
+):
+    from tankarr.metadata.service import MetadataService
+    from tests.test_metadata import image_bytes
+
+    database, service, assembler, _paths = complete_book
+    preview = assembler.preview("manga-1", "12")
+    result = await assembler.assemble("manga-1", "12", preview["confirmation_snapshot"])
+    chapter = result["chapter"]
+    book = Path(chapter["library_path"])
+    with zipfile.ZipFile(book) as cbz:
+        story = [cbz.read(name) for name in cbz.namelist() if name != "ComicInfo.xml"]
+        info = ET.fromstring(cbz.read("ComicInfo.xml"))
+    metadata = MetadataService(
+        service.settings,
+        database,
+        None,
+        {},
+        [],
+        library_publisher=service.publish_metadata_to_library,
+    )
+    image = image_bytes((1200, 1800))
+    try:
+        saved = await metadata.upload_volume_artwork("manga-1", "12", image)
+    finally:
+        await metadata.stop()
+    assert not saved["library"]["errors"]
+    assert saved["library"]["embedded"] == 1
+    updated = database.get_chapter(chapter["id"])
+    assert updated["assembled_from"] == chapter["assembled_from"]
+    assert updated["library_sha256"] == sha256(book)
+    assert updated["local_import_sha256"] == service._local_cbz_content_sha256(book)
+    with zipfile.ZipFile(book) as cbz:
+        pages = [cbz.read(name) for name in cbz.namelist() if name != "ComicInfo.xml"]
+        assert pages == [image, *story]
+        after = ET.fromstring(cbz.read("ComicInfo.xml"))
+        assert after.findtext("Notes") == info.findtext("Notes")
+        assert after.findtext("PageCount") == "7"
+    for receipt in database.list_deletion_operations():
+        if receipt["replacement_chapter_id"] == chapter["id"]:
+            assert service._replacement_receipt_path(receipt, organize=False) == book
+    recovery = await service.recover_file_quarantines()
+    assert not recovery["recovery_blocked"]
+
+
+def test_manual_ui_assembly_rejects_active_import_without_mutating_files(complete_book):
+    database, service, _assembler, paths = complete_book
+    app = FastAPI()
+    register_assemble_routes(app, database, service, busy=lambda: True)
+    before = database_state(database)
+    originals = [path.read_bytes() for path in paths]
+    endpoint = "/api/manga/manga-1/volumes/12/assemble"
+    with TestClient(app) as client:
+        preview = client.post(endpoint, params={"dry_run": "true"})
+        assert preview.status_code == 200
+        response = client.post(
+            endpoint,
+            params={
+                "manual_ui": "true",
+                "confirmation_snapshot": preview.json()["confirmation_snapshot"],
+            },
+        )
+    assert response.status_code == 409
+    assert "import is in progress" in response.json()["detail"]["message"]
+    assert database_state(database) == before
+    assert [path.read_bytes() for path in paths] == originals

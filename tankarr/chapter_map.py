@@ -86,7 +86,7 @@ def _plain_decimal(value: str) -> bool:
 
 def canonical_label(value: object) -> str | None:
     raw = str(value if value is not None else "").strip()
-    if not _plain_decimal(raw):
+    if not _plain_decimal(raw.removeprefix("-")):
         return None
     try:
         number = Decimal(raw)
@@ -95,7 +95,7 @@ def canonical_label(value: object) -> str | None:
     text = format(number, "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
-    return text if text else None
+    return "0" if number == 0 else text or None
 
 
 def entries_from_boundaries(
@@ -168,6 +168,55 @@ def entries_from_boundaries(
         MapEntry((label(volume),), tuple(groups[index]), True, source="operator")
         for index, (volume, _first) in enumerate(rows)
     ]
+
+
+def entries_from_exact_books(books: Iterable[dict[str, Any]]) -> list[MapEntry]:
+    """Explicit edition membership and reading order, without filling gaps."""
+    entries = []
+    seen_volumes = set()
+    seen_chapters = set()
+    for book in books:
+        volume = canonical_label(book.get("volume"))
+        if volume is None or Decimal(volume) < 1 or volume in seen_volumes:
+            raise ValueError("Exact map needs unique positive book numbers")
+        chapters = []
+        for raw in book.get("chapters", ()):
+            if len(str(raw)) > 32:
+                raise ValueError("Chapter label too long")
+            label = canonical_label(raw)
+            if label is None:
+                raise ValueError("Exact map chapter labels must be signed numeric or decimal; export the source list for other numbering")
+            number = Decimal(label)
+            if number.adjusted() > 8 or number.as_tuple().exponent < -32:
+                raise ValueError("Exact map chapter exceeds supported numbering precision")
+            if label in seen_chapters:
+                raise ValueError(f"Chapter {label} appears more than once in the exact map")
+            seen_chapters.add(label)
+            chapters.append(label)
+            if len(seen_chapters) > 10000:
+                raise ValueError("Exact map may contain at most 10000 chapters")
+        if not chapters:
+            raise ValueError("Each exact book needs at least one chapter")
+        seen_volumes.add(volume)
+        entries.append(MapEntry((volume,), tuple(chapters), True, source="operator"))
+        if len(entries) > 500:
+            raise ValueError("Exact map may contain at most 500 books")
+    if not entries:
+        raise ValueError("Exact map needs at least one book")
+    return sorted(entries, key=lambda entry: Decimal(entry.volumes[0]))
+
+
+def ordered_book_chapters(entries: Iterable[MapEntry], volume: str) -> list[str]:
+    """Operator order wins; legacy catalogue unions keep numeric order."""
+    items = effective_entries(entries)
+    required = chapters_by_volume(items).get(volume, set())
+    operator = [
+        entry for entry in items
+        if entry.source == "operator" and entry.exact and entry.volumes == (volume,)
+    ]
+    if len(operator) == 1 and set(operator[0].chapters) == required:
+        return list(operator[0].chapters)
+    return sorted(required, key=Decimal)
 
 
 def resolved_map(entries: Iterable[MapEntry], *, raw: bool = False) -> list[MapEntry]:

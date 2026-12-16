@@ -440,17 +440,18 @@ export const api = {
     id: string,
     chapter: string | null,
     volume: string | null,
+    chaptersOnly = false,
   ) =>
     request<ChapterAutomaticSearchResponse>(
-      `/api/manga/${encodeURIComponent(id)}/chapters/search/automatic`,
+      `/api/manga/${encodeURIComponent(id)}/chapters/search/automatic${chaptersOnly ? "?chapters_only=true" : ""}`,
       {
         method: "POST",
         body: JSON.stringify({ chapter, volume }),
       },
     ),
-  refreshManga: (id: string) =>
-    request<{ seen: number; new: number; queued: number; language: string }>(
-      `/api/manga/${encodeURIComponent(id)}/refresh`,
+  refreshManga: (id: string, quick = false) =>
+    request<{ seen: number; new: number; queued: number; language: string; errors?: string[] }>(
+      `/api/manga/${encodeURIComponent(id)}/refresh${quick ? "?quick=true" : ""}`,
       { method: "POST" },
     ),
   refreshMetadata: (id: string) =>
@@ -623,10 +624,12 @@ export const api = {
     language: string,
     expectedDownloadedCount: number,
     expectedChapterIds: string[],
+    booksOnly = false,
   ) => {
     const parameters = new URLSearchParams({
       language,
       expected_downloaded_count: String(expectedDownloadedCount),
+      ...(booksOnly ? { books_only: "true" } : {}),
     });
     [...expectedChapterIds].sort().forEach((chapterId) => parameters.append("expected_chapter_id", chapterId));
     return request<DeleteResult>(
@@ -683,6 +686,11 @@ export const api = {
       `/api/manga/${encodeURIComponent(mangaId)}/chapters/${encodeURIComponent(chapterId)}/monitored`,
       { method: "PATCH", body: JSON.stringify({ monitored }) },
     ),
+  setMappedChapterMonitored: (mangaId: string, chapter: string, monitored: boolean) =>
+    request<{ chapter_id: string; releases_updated: number }>(
+      `/api/manga/${encodeURIComponent(mangaId)}/mapped-chapters/${encodeURIComponent(chapter)}/monitored`,
+      { method: "PATCH", body: JSON.stringify({ monitored }) },
+    ),
   setVolumeMonitoring: (
     mangaId: string,
     volume: string,
@@ -715,7 +723,7 @@ export const api = {
   previewAuditSourceRejection: (mangaId: string, source: SeriesAuditSourceKey, revision: string, signal?: AbortSignal) => request<SeriesAuditPreview>(`/api/manga/${encodeURIComponent(mangaId)}/audit/reject-source?dry_run=true`, { method: "POST", body: JSON.stringify({ ...source, revision }), signal }),
   rejectAuditSource: (mangaId: string, source: SeriesAuditSourceKey, revision: string, snapshot: string, signal?: AbortSignal) => request<SeriesAuditResult>(`/api/manga/${encodeURIComponent(mangaId)}/audit/reject-source?${new URLSearchParams({ confirmation_snapshot: snapshot })}`, { method: "POST", body: JSON.stringify({ ...source, revision }), signal }),
   previewBookAssembly: (mangaId: string, volume: string, signal?: AbortSignal) => request<BookAssemblyPreview>(`/api/manga/${encodeURIComponent(mangaId)}/volumes/${encodeURIComponent(volume)}/assemble?dry_run=true`, { method: "POST", signal }),
-  assembleBook: (mangaId: string, volume: string, snapshot: string, signal?: AbortSignal) => request<BookAssemblyResult>(`/api/manga/${encodeURIComponent(mangaId)}/volumes/${encodeURIComponent(volume)}/assemble?${new URLSearchParams({ confirmation_snapshot: snapshot })}`, { method: "POST", signal }),
+  assembleBook: (mangaId: string, volume: string, snapshot: string, signal?: AbortSignal, manualUI = false) => request<BookAssemblyResult>(`/api/manga/${encodeURIComponent(mangaId)}/volumes/${encodeURIComponent(volume)}/assemble?${new URLSearchParams({ confirmation_snapshot: snapshot, ...(manualUI ? { manual_ui: "true" } : {}) })}`, { method: "POST", signal }),
   previewBooksAssembly: (mangaId: string, signal?: AbortSignal) => request<BooksAssemblyPreview>(`/api/manga/${encodeURIComponent(mangaId)}/assemble?dry_run=true`, { method: "POST", signal }),
   assembleBooks: (mangaId: string, snapshot: string, signal?: AbortSignal) => request<BooksAssemblyResult>(`/api/manga/${encodeURIComponent(mangaId)}/assemble?${new URLSearchParams({ confirmation_snapshot: snapshot })}`, { method: "POST", signal }),
   seriesUnits: (mangaId: string, signal?: AbortSignal) => request<SeriesUnits>(`/api/manga/${encodeURIComponent(mangaId)}/units`, { signal }),
@@ -727,9 +735,13 @@ export const api = {
   },
   previewChapterRecovery: (mangaId: string, signal?: AbortSignal) => request<ChapterRecoveryPreview>(`/api/manga/${encodeURIComponent(mangaId)}/recover-chapters?dry_run=true`, { method: "POST", signal }),
   recoverChapters: (mangaId: string, snapshot: string) => request<{ queued: number }>(`/api/manga/${encodeURIComponent(mangaId)}/recover-chapters?${new URLSearchParams({ confirmation_snapshot: snapshot })}`, { method: "POST" }),
-  chapterMap: (mangaId: string, signal?: AbortSignal) => request<ChapterMapState>(`/api/manga/${encodeURIComponent(mangaId)}/chapter-map`, { signal }),
-  previewChapterMap: (mangaId: string, boundaries: ChapterMapBoundary[], signal?: AbortSignal) => request<ChapterMapPreview>(`/api/manga/${encodeURIComponent(mangaId)}/chapter-map?dry_run=true`, { method: "PUT", body: JSON.stringify({ boundaries, mode: "replace" }), signal }),
-  saveChapterMap: (mangaId: string, boundaries: ChapterMapBoundary[], snapshot: string, signal?: AbortSignal) => request<ChapterMapPreview>(`/api/manga/${encodeURIComponent(mangaId)}/chapter-map?confirmation_snapshot=${encodeURIComponent(snapshot)}`, { method: "PUT", body: JSON.stringify({ boundaries, mode: "replace" }), signal }),
+  chapterMap: (mangaId: string, signal?: AbortSignal) => request<ChapterMapState>(`/api/manga/${encodeURIComponent(mangaId)}/chapter-map`, { signal, cache: "no-store" }),
+  previewChapterMap: (mangaId: string, boundaries: ChapterMapBoundary[], signal?: AbortSignal, lastChapter?: string) => request<ChapterMapPreview>(`/api/manga/${encodeURIComponent(mangaId)}/chapter-map?dry_run=true`, { method: "PUT", body: JSON.stringify({ boundaries, mode: "replace", ...(lastChapter ? { last_chapter: lastChapter } : {}) }), signal }),
+  saveChapterMap: (mangaId: string, boundaries: ChapterMapBoundary[], snapshot: string, signal?: AbortSignal, lastChapter?: string) => request<ChapterMapPreview>(`/api/manga/${encodeURIComponent(mangaId)}/chapter-map?confirmation_snapshot=${encodeURIComponent(snapshot)}`, { method: "PUT", body: JSON.stringify({ boundaries, mode: "replace", ...(lastChapter ? { last_chapter: lastChapter } : {}) }), signal }),
+  previewExactBookMap: (mangaId: string, books: {volume: string; chapters: string[]}[], signal?: AbortSignal) => request<ChapterMapPreview>(`/api/manga/${encodeURIComponent(mangaId)}/chapter-map?dry_run=true`, { method: "PUT", body: JSON.stringify({ books, mode: "replace" }), signal }),
+  saveExactBookMap: (mangaId: string, books: {volume: string; chapters: string[]}[], snapshot: string, signal?: AbortSignal) => request<ChapterMapPreview>(`/api/manga/${encodeURIComponent(mangaId)}/chapter-map?confirmation_snapshot=${encodeURIComponent(snapshot)}`, { method: "PUT", body: JSON.stringify({ books, mode: "replace" }), signal }),
+  findWikipediaBookMap: (mangaId: string, article?: string, language = "en", signal?: AbortSignal) => request<import("./types").WikipediaBookMap>(`/api/manga/${encodeURIComponent(mangaId)}/chapter-map/wikipedia?${new URLSearchParams({ language, ...(article ? {article} : {}) })}`, {signal, cache: "no-store"}),
+  exportSourceChapters: (mangaId: string, signal?: AbortSignal) => request<unknown>(`/api/manga/${encodeURIComponent(mangaId)}/chapter-map/source-chapters`, { signal, cache: "no-store" }),
   previewChapterMapRemoval: (mangaId: string, signal?: AbortSignal) => request<ChapterMapPreview>(`/api/manga/${encodeURIComponent(mangaId)}/chapter-map?dry_run=true`, { method: "DELETE", signal }),
   removeChapterMap: (mangaId: string, snapshot: string, signal?: AbortSignal) => request<ChapterMapPreview>(`/api/manga/${encodeURIComponent(mangaId)}/chapter-map?confirmation_snapshot=${encodeURIComponent(snapshot)}`, { method: "DELETE", signal }),
   putSettings: (changes: Record<string, string | number | null>) =>

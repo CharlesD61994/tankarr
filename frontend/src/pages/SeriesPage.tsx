@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api";
+import { LibraryDate } from "../components/LibraryDate";
 import { LoadError } from "../components/LoadError";
 import ChapterRecoveryDialog from "../components/ChapterRecoveryDialog";
 import ChapterMapEditor from "../components/ChapterMapEditor";
@@ -77,7 +78,7 @@ type MetadataRefreshNotice = {
 
 type FileDeletionTarget =
   | { kind: "chapter"; chapter: Chapter }
-  | { kind: "volume"; volume: string; language: string; chapters: Chapter[] }
+  | { kind: "volume"; volume: string; language: string; chapters: Pick<Chapter, "id" | "library_path" | "title">[] }
   | { kind: "duplicates"; chapters: Chapter[]; volume: string };
 
 const ACTIVE_JOB_STATUSES = new Set(["queued", "running", "downloading", "packaging", "importing"]);
@@ -92,6 +93,20 @@ function sameVolumeKey(left: string, right: string): boolean {
 
 function volumeArtwork(manga: Manga, volume: string) {
   return manga.volume_metadata?.find((item) => sameVolumeKey(item.volume_key, volume));
+}
+
+export function ownedBookCoverUrl(manga: Manga, book: SeriesBookGroup): string | null {
+  if (!book.owned) return null;
+  // The same file as the reader action is authoritative, not artwork
+  // metadata that may refer to an older edition of this volume.
+  const file = book.files.find((item) => item.id === book.open_release_id)
+    ?? book.files.find((item) => Boolean(item.library_path));
+  if (file?.library_path && /\.cbz$/i.test(file.library_path)) {
+    const parameters = new URLSearchParams({ book_cover: "1" });
+    if (file.library_sha256) parameters.set("v", file.library_sha256);
+    return `/api/reader/books/${encodeURIComponent(file.id)}/pages/0?${parameters}`;
+  }
+  return volumeArtwork(manga, book.volume)?.artwork_url ?? null;
 }
 
 function volumeCoverIsManual(manga: Manga, volume: string): boolean {
@@ -213,14 +228,16 @@ export default function SeriesPage({ id }: { id: string }) {
   const [volumeCoverSaving, setVolumeCoverSaving] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
   const [busy, setBusy] = useState(false);
+  const assemblyRunning = useRef(false);
+  const currentSeries = useRef(id);
+  currentSeries.current = id;
+  const [assemblyProgress, setAssemblyProgress] = useState<{ seriesId: string; total: number; finished: number; assembled: number; volume: string | null; errors: string[]; running: boolean } | null>(null);
   const [searchMissingRunning, setSearchMissingRunning] = useState(false);
   const [automaticSearchKey, setAutomaticSearchKey] = useState<string | null>(null);
   const [metadataRefreshing, setMetadataRefreshing] = useState(false);
+  const [sourcesRefreshing, setSourcesRefreshing] = useState(false);
   const [metadataRefreshNotice, setMetadataRefreshNotice] = useState<MetadataRefreshNotice | null>(null);
   const [descriptionOpen, setDescriptionOpen] = useState(false);
-  const [seriesPackSearchId, setSeriesPackSearchId] = useState<string | null>(null);
-  const seriesPackSearchOpen = seriesPackSearchId === id;
-  useEffect(() => setSeriesPackSearchId(null), [id]);
   const [fileDeletion, setFileDeletion] = useState<FileDeletionTarget | null>(null);
   const [chapterSearch, setChapterSearch] = useState<ChapterSearchTarget | null>(null);
   const activeJobsRef = useRef(false);
@@ -450,6 +467,47 @@ export default function SeriesPage({ id }: { id: string }) {
     }
   }
 
+  async function assembleVolumes(books: SeriesBookGroup[]) {
+    if (busy || assemblyRunning.current) return;
+    const volumes = [...new Set(books.filter((book) => book.can_assemble && !book.owned && !book.ignored).map((book) => book.volume))];
+    if (!volumes.length) return;
+    if (!window.confirm(t("Assemble {count} volume(s) from chapters? Verified source chapter files are moved to the recycle bin only after the new book is safely published.", { count: volumes.length }))) return;
+    assemblyRunning.current = true;
+    setBusy(true);
+    let finished = 0;
+    let assembled = 0;
+    const errors: string[] = [];
+    const report = (volume: string | null, running: boolean) => {
+      if (mounted.current && currentSeries.current === id) setAssemblyProgress({ seriesId: id, total: volumes.length, finished, assembled, volume, errors: [...errors], running });
+    };
+    try {
+      for (const volume of volumes) {
+        report(volume, true);
+        try {
+          // Preview each volume immediately before mutation, not from stale UI counts.
+          const preview = await api.previewBookAssembly(id, volume);
+          const result = await api.assembleBook(id, volume, preview.confirmation_snapshot, undefined, true);
+          assembled += 1;
+          if (result.retirement?.cleanup_errors?.length || result.retirement?.quarantine_files_remaining) {
+            errors.push(t("Book {volume}: published, but source cleanup is pending.", { volume }));
+          }
+        } catch (caught) {
+          errors.push(t("Book {volume}: {error}", { volume, error: String(caught) }));
+        }
+        finished += 1;
+        report(null, true);
+      }
+      if (mounted.current && currentSeries.current === id) {
+        notify(errors.length ? "error" : "success", t("Assembly complete: {assembled}/{total} volumes published.", { assembled, total: volumes.length }));
+        await Promise.allSettled([load(true), loadJobs(), refreshJobs()]);
+      }
+    } finally {
+      report(null, false);
+      assemblyRunning.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
   async function searchAllMissing() {
     setSearchMissingRunning(true);
     try {
@@ -465,11 +523,11 @@ export default function SeriesPage({ id }: { id: string }) {
     }
   }
 
-  async function searchOneMissing(chapter: Pick<LogicalChapter, "key" | "chapter" | "volume">) {
+  async function searchOneMissing(chapter: Pick<LogicalChapter, "key" | "chapter" | "volume">, chaptersOnly = false) {
     setAutomaticSearchKey(chapter.key);
     try {
       await run(
-        () => api.automaticSearchChapter(id, chapter.chapter, chapter.volume),
+        () => api.automaticSearchChapter(id, chapter.chapter, chapter.volume, chaptersOnly),
         (result) => ({
           kind: result.state === "queued" ? "success" : "info",
           text: result.errors.length
@@ -482,8 +540,21 @@ export default function SeriesPage({ id }: { id: string }) {
     }
   }
 
+  async function refreshSources(mangaId: string) {
+    setSourcesRefreshing(true);
+    try {
+      const result = await api.refreshManga(mangaId, true);
+      const message = t("Refreshed: {found} new releases, {queued} queued.", { found: result.new, queued: result.queued });
+      notify(result.errors?.length ? "info" : "success", [message, ...(result.errors ?? [])].join(" · "));
+      await load(true);
+    } catch (caught) {
+      notify("error", t("Source refresh failed: {error}", { error: String(caught) }));
+    } finally {
+      setSourcesRefreshing(false);
+    }
+  }
+
   async function refreshMetadata(mangaId: string) {
-    setBusy(true);
     setMetadataRefreshing(true);
     setMetadataRefreshNotice({
       kind: "info",
@@ -522,7 +593,7 @@ export default function SeriesPage({ id }: { id: string }) {
           tn(komga.artwork_uploaded ?? 0, "{count} Komga poster updated", "{count} Komga posters updated"),
         );
       }
-      if (errors.length) parts.push(tn(errors.length, "{count} source error", "{count} source errors"));
+      if (errors.length) parts.push(tn(errors.length, "{count} source error", "{count} source errors") + " (" + errors.map((source) => source.label).join(", ") + ")");
       if (libraryErrors.length) parts.push(tn(libraryErrors.length, "{count} portable metadata error", "{count} portable metadata errors"));
       if (komgaErrors.length) parts.push(tn(komgaErrors.length, "{count} Komga error", "{count} Komga errors"));
       const hasErrors = errors.length > 0 || libraryErrors.length > 0 || komgaErrors.length > 0;
@@ -536,7 +607,6 @@ export default function SeriesPage({ id }: { id: string }) {
       notify("error", text);
     } finally {
       setMetadataRefreshing(false);
-      setBusy(false);
     }
   }
 
@@ -793,22 +863,22 @@ export default function SeriesPage({ id }: { id: string }) {
               <button
                 type="button"
                 className="btn"
-                disabled={busy}
-                aria-busy={metadataRefreshing}
-                title={t("Re-check every download source for new releases and reload the catalogue metadata (cover, description, counts). Never downloads by itself.")}
-                onClick={() =>
-                  void run(
-                    async () => {
-                      const result = await api.refreshManga(manga.id);
-                      await refreshMetadata(manga.id);
-                      return result;
-                    },
-                    (result) => t("Refreshed: {found} new releases, {queued} queued.", { found: result.new, queued: result.queued }),
-                  )
-                }
+                disabled={busy || sourcesRefreshing}
+                aria-busy={sourcesRefreshing}
+                title={t("Refresh chapter sources without rewriting library metadata")}
+                onClick={() => void refreshSources(manga.id)}
               >
-                <Icon name="refresh" /> {metadataRefreshing ? t("Refreshing…") : t("Refresh")}
+                <Icon name="refresh" /> {sourcesRefreshing ? t("Refreshing…") : t("Refresh")}
               </button>
+              <details className="row-menu">
+                <summary className="btn" aria-label={t("More refresh options")}><Icon name="more" /></summary>
+                <div className="row-menu-panel">
+                  <button type="button" className="row-menu-item" disabled={metadataRefreshing}
+                    onClick={() => void refreshMetadata(manga.id)}>
+                    <Icon name="refresh" /> {metadataRefreshing ? t("Refreshing metadata…") : t("Refresh Metadata")}
+                  </button>
+                </div>
+              </details>
               <button
                 type="button"
                 className="btn"
@@ -818,16 +888,6 @@ export default function SeriesPage({ id }: { id: string }) {
               >
                 {searchMissingRunning ? <Spinner /> : <Icon name="search" />}
                 {searchMissingRunning ? t("Searching Missing…") : t("Search Missing")}
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={busy}
-                aria-expanded={seriesPackSearchOpen}
-                title={t("Search Prowlarr manually for whole-series and multi-volume packs")}
-                onClick={() => setSeriesPackSearchId((value) => value === id ? null : id)}
-              >
-                <Icon name="search" /> {t("Series Pack Search")}
               </button>
             </>
           ) : null}
@@ -864,15 +924,6 @@ export default function SeriesPage({ id }: { id: string }) {
           </button>
         </div>
       </div>
-
-      {seriesPackSearchOpen && manga.id === id ? (
-        <SeriesPackSearchPanel
-          key={`pack-search:${manga.id}`}
-          manga={manga}
-          open
-          onClose={() => setSeriesPackSearchId(null)}
-        />
-      ) : null}
 
       <SeriesSourcePicker key={`source-picker:${manga.id}`} manga={manga} onChanged={() => void load(true)} />
 
@@ -920,6 +971,15 @@ export default function SeriesPage({ id }: { id: string }) {
           {manga.complete_volumes_only ? null : <button className="btn" onClick={() => setShowChapterRecovery(true)}>{t("Download chapters anyway")}</button>}
         </div>
       </section> : null}
+      {assemblyProgress?.seriesId === manga.id ? <section className="banner banner-info" role="status" aria-live="polite">
+        <p>{assemblyProgress.running
+          ? t("Assembling volumes: {finished}/{total} processed.", { finished: assemblyProgress.finished, total: assemblyProgress.total })
+          : t("Assembly complete: {assembled}/{total} volumes published.", { assembled: assemblyProgress.assembled, total: assemblyProgress.total })}
+          {assemblyProgress.volume !== null ? " " + t("Book {volume}", { volume: assemblyProgress.volume }) : null}</p>
+        <progress aria-label={t("Volume assembly progress")} value={assemblyProgress.finished} max={assemblyProgress.total} style={{ width: "100%" }} />
+        {assemblyProgress.errors.length ? <ul>{assemblyProgress.errors.map((error, index) => <li key={index}>{error}</li>)}</ul> : null}
+        {!assemblyProgress.running ? <button type="button" className="btn btn-small" onClick={() => setAssemblyProgress(null)}>{t("Dismiss")}</button> : null}
+      </section> : null}
       {units?.manga_id === manga.id ? <SeriesUnitGroups
         key={`series-units:${manga.id}`}
         data={units}
@@ -936,16 +996,18 @@ export default function SeriesPage({ id }: { id: string }) {
             : state === "monitored" ? t("Book {volume} explicitly monitored.", { volume: book.volume })
               : t("Book {volume} now follows the series monitoring profile.", { volume: book.volume }),
         )}
-        onAutomaticSearchBook={(book) => void searchOneMissing({ key: book.key, chapter: null, volume: book.volume })}
+        onAutomaticSearchBook={(book, chaptersOnly) => void searchOneMissing({ key: book.key, chapter: null, volume: book.volume }, chaptersOnly)}
         onSearchBook={(book) => setChapterSearch({ key: book.key, chapter: null, volume: book.volume })}
         onDeleteBookFiles={(book) => {
-          const chapters = (manga.chapters ?? []).filter((release) => release.downloaded && release.volume === book.volume && release.language === manga.preferred_language);
+          const chapters = book.files.filter((file) => file.language === manga.preferred_language);
           if (!chapters.length) { notify("info", t("The file list changed. Refresh the series and try again.")); void load(true); return; }
           setFileDeletion({ kind: "volume", volume: book.volume, language: manga.preferred_language, chapters });
         }}
         onRetireDuplicates={(book) => void previewDuplicateRetirement(book)}
+        onAssembleBook={(book) => void assembleVolumes([book])}
+        onAssembleAll={(books) => void assembleVolumes(books)}
         onChooseBookCover={setVolumeCover}
-        bookCoverUrl={(book) => volumeArtwork(manga, book.volume)?.artwork_url ?? null}
+        bookCoverUrl={(book) => ownedBookCoverUrl(manga, book)}
         renderChapterRows={(chapters, book) => chapters.map((chapter) => {
           const best = chapter.releases.length ? preferredRelease(chapter.releases, manga.preferred_source_key) : undefined;
           const downloaded = chapter.releases.find((release) => release.id === chapter.open_release_id)
@@ -967,7 +1029,11 @@ export default function SeriesPage({ id }: { id: string }) {
             automaticSearching={automaticSearchKey === chapter.key}
             onAutomaticSearch={() => void searchOneMissing(chapter)}
             onDeleteFile={(release) => setFileDeletion({ kind: "chapter", chapter: release })}
-            onToggleMonitored={(chapterId, monitored) => void run(() => api.setChapterMonitored(manga.id, chapterId, monitored))}
+            onToggleMonitored={(chapterId, monitored) => {
+              void run(() => chapter.operator_selectable && chapter.chapter !== null
+                ? api.setMappedChapterMonitored(manga.id, chapter.chapter, monitored)
+                : api.setChapterMonitored(manga.id, chapterId, monitored));
+            }}
             onInteractiveSearch={() => setChapterSearch({ key: chapter.key, chapter: chapter.chapter, volume: chapter.volume })}
           />;
         })}
@@ -1036,13 +1102,15 @@ export default function SeriesPage({ id }: { id: string }) {
             setVolumeCoverSaving(true);
             void api.uploadVolumeArtwork(manga.id, book.volume, file)
               .then((result) => {
-                const komgaErrors = result.komga?.errors?.length ?? 0;
+                const { checked, embedded } = result.library;
+                const complete = Boolean(checked) && embedded === checked;
                 notify(
-                  komgaErrors ? "info" : "success",
-                  komgaErrors
-                    ? t("Custom volume cover uploaded and normalized to 1000×1500; Komga will retry synchronization.")
-                    : t("Custom volume cover uploaded and normalized to 1000×1500 and mirrored to the library and Komga."),
+                  complete ? "success" : "error",
+                  complete
+                    ? t("Cover saved and embedded into CBZ")
+                    : t("Cover saved, but CBZ embedding failed"),
                 );
+                if (result.komga?.errors?.length) notify("info", t("Komga will retry synchronization."));
                 setVolumeCover(null);
                 return load(true);
               })
@@ -1144,6 +1212,7 @@ export default function SeriesPage({ id }: { id: string }) {
                       fileDeletion.language,
                       fileDeletion.chapters.length,
                       fileDeletion.chapters.map((chapter) => chapter.id),
+                      true,
                     ),
               (deleted) => fileDeletion.kind === "duplicates" ? {
                 kind: deleted.cleanup_errors.length ? "info" : "success",
@@ -2007,17 +2076,17 @@ function ChapterRows({
           <button
             type="button"
             className={`monitor-toggle ${monitored ? "on" : ""}`}
-            disabled={busy || !shown || chapter.ignored}
+            disabled={busy || (!shown && !chapter.operator_selectable) || chapter.ignored}
             title={
               chapter.ignored
                 ? t("This volume is ignored; return it to Automatic or Monitored first")
-                : shown
+                : shown || chapter.operator_selectable
                 ? monitored
                   ? t("Monitored — click to unmonitor")
                   : t("Unmonitored — click to monitor")
                 : t("Monitoring follows the series profile until a release is indexed")
             }
-            onClick={() => shown && onToggleMonitored(shown.id, !monitored)}
+            onClick={() => (shown || chapter.operator_selectable) && onToggleMonitored(shown?.id ?? "", !monitored)}
           >
             <Icon name="bookmark" size={15} />
           </button>
@@ -2029,6 +2098,7 @@ function ChapterRows({
           {downloaded?.pages && downloaded.pages > 0 ? (
             <span className="muted small chapter-subtitle"> · {tn(downloaded.pages, "{count} page", "{count} pages")}</span>
           ) : null}
+          {downloaded ? <LibraryDate value={downloaded.library_added_at} estimated={downloaded.library_added_estimated} /> : null}
         </td>
         <td className="col-status">{status}
           {bookmark && chapter.releases.some((release) => release.id === bookmark.chapter_id) ? (
@@ -2688,7 +2758,7 @@ export function FileDeleteModal({
           </>
         ) : (
           <>
-            {tn(target.chapters.length, "Tankarr will permanently delete the files for {count} downloaded chapter in volume {volume} ({language}).", "Tankarr will permanently delete the files for {count} downloaded chapters in volume {volume} ({language}).", { volume: target.volume, language: languageName(language) })}
+            {tn(target.chapters.length, "Tankarr will permanently delete {count} book file for volume {volume} ({language}). Separate chapter files are kept.", "Tankarr will permanently delete {count} book files for volume {volume} ({language}). Separate chapter files are kept.", { volume: target.volume, language: languageName(language) })}
           </>
         )}
       </p>

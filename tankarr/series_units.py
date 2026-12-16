@@ -79,6 +79,9 @@ def _file_rows(releases: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
                 "language": str(release.get("language") or ""),
                 "pages": _pages(release.get("pages")),
                 "library_path": release.get("library_path"),
+                "library_sha256": release.get("library_sha256"),
+                "library_added_at": release.get("library_added_at"),
+                "library_added_estimated": bool(release.get("library_added_estimated")),
             }
         )
     return files
@@ -133,6 +136,14 @@ def build_series_units(
 
     webtoon = _is_webtoon(metadata)
     entries = effective_entries(edition_entries(chapter_map, metadata))
+    operator_owners: dict[str, set[str]] = defaultdict(set)
+    for entry in entries:
+        if entry.source == "operator" and entry.exact and len(entry.volumes) == 1:
+            for value in entry.chapters:
+                label = canonical_label(value)
+                if label is not None:
+                    operator_owners[label].add(entry.volumes[0])
+    chapter_choices = manga.get("_chapter_monitor_choices") or {}
     edition_limit = effective_edition_book_count(manga) or managed_volume_count(
         metadata
     )
@@ -331,7 +342,7 @@ def build_series_units(
             continue
         if label not in chapter_slots:
             number = Decimal(label)
-            expected = label in canonical_decimals or (
+            expected = label in operator_owners or label in canonical_decimals or (
                 number > 0
                 and number == number.to_integral_value()
                 and (release.get("downloaded") or not is_unpublished(release))
@@ -375,7 +386,7 @@ def build_series_units(
         else set()
     )
     for label in assignments:
-        if label in excluded_extra_labels:
+        if label in excluded_extra_labels and label not in operator_owners:
             continue
         if label in chapter_slots:
             continue
@@ -472,10 +483,14 @@ def build_series_units(
                 bool(release.get("monitored")) for release in slot["releases"]
             )
         ignored = monitor_state == "ignored" or (marked_current and not downloaded)
+        operator_selectable = label is not None and len(operator_owners.get(label, set())) == 1
+        if operator_selectable and label in chapter_choices:
+            monitored = bool(chapter_choices[label])
         if monitor_state == "monitored":
             monitored = True
         if ignored:
             monitored = False
+        slot["operator_selectable"] = operator_selectable
         # The index already lets explicit boundaries cover a chapter in a
         # hand-imported book (Moonlight Mile: 24 books built by hand, an
         # operator map, every chapter "missing" all the same). That verdict
@@ -557,6 +572,10 @@ def build_series_units(
         readable = _open_file(files)
         owned = bool(files)
         chapters = children[volume]
+        ordered = next((entry.chapters for entry in entries if entry.source == "operator" and entry.volumes == (volume,)), ())
+        if ordered:
+            positions = {label: index for index, label in enumerate(ordered)}
+            chapters.sort(key=lambda slot: positions.get(str(slot.get("chapter")), len(positions)))
         # The book holds what the slots say it holds: the estimate's numbers
         # past the end of the numbering are not among them, and a chapter
         # numbered past it ("60.6") is.
@@ -763,6 +782,7 @@ def load_series_units(
             row["volume_key"]: row["state"]
             for row in database.list_volume_monitor_overrides(manga_id)
         }
+        manga["_chapter_monitor_choices"] = database.chapter_monitor_choices(manga_id, manga["preferred_language"])
         units = build_series_units(
             manga, manga.get("metadata"), releases, entries, overrides
         )

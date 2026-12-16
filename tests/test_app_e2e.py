@@ -1502,3 +1502,242 @@ def test_public_match_review_hides_the_download_reference():
 
     source_review = {"id": 2, "kind": "source", "payload": {"provider_manga_id": "x"}}
     assert _public_match_review(source_review) == source_review
+
+
+def test_volume_cover_api_reports_real_cbz_result(tmp_path: Path):
+    from tests.test_metadata import _add_volume_file, seed
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        library_dir=tmp_path / "library",
+        monitor_enabled=False,
+        metadata_enabled=False,
+        komga_link_enabled=False,
+    )
+    provision_library_identity(settings)
+    app = create_app(settings)
+    database = app.state.database
+    with TestClient(app) as client:
+        seed(database)
+        chapter, path = _add_volume_file(settings, database)
+        url = "/api/manga/manga-1/volumes/1/artwork-upload"
+        cover = png_bytes((1350, 2200), "purple")
+        response = client.post(
+            url, content=cover, headers={"Content-Type": "image/png"}
+        )
+        assert response.status_code == 200
+        library = response.json()["library"]
+        assert library["checked"] == library["embedded"] == 1
+        assert not library["errors"]
+        assert path.with_suffix(".jpg").exists()
+        with zipfile.ZipFile(path) as cbz:
+            assert cbz.read("0-cover.png") == cover
+        assert (
+            database.get_chapter(chapter["id"])["library_sha256"]
+            == validate_cbz(path)["sha256"]
+        )
+        path.write_bytes(b"broken archive")
+        response = client.post(
+            url, content=cover, headers={"Content-Type": "image/png"}
+        )
+        assert response.status_code == 200
+        assert response.json()["library"]["embedded"] == 0
+        assert response.json()["library"]["errors"]
+        assert path.read_bytes() == b"broken archive"
+
+
+
+def test_automatic_book_search_recovers_only_missing_mapped_chapters(tmp_path: Path):
+    from tankarr.chapter_map import MapEntry
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        library_dir=tmp_path / "library",
+        monitor_enabled=False,
+        metadata_enabled=False,
+        assemble_books_automatically=False,
+    )
+    provision_library_identity(settings)
+    app = create_app(settings)
+    database = app.state.database
+    database.upsert_manga(
+        {
+            "id": "book-search",
+            "provider": "local",
+            "title": "Book Search",
+            "description": "",
+            "authors": [],
+            "status": "ongoing",
+            "available_languages": ["en"],
+        },
+        "en", "all",
+    )
+    database.update_manga("book-search", {"series_unit_override": "volumes"})
+    database.upsert_chapters(
+        "book-search",
+        [
+            {
+                "id": f"book-search-{n}",
+                "provider": "local",
+                "volume": None,
+                "chapter": str(n),
+                "title": "",
+                "language": "en",
+                "groups": [],
+                "publish_at": None,
+                "source_url": f"https://example.test/{n}",
+            }
+            for n in range(1, 5)
+        ],
+    )
+    database.replace_chapter_map(
+        "book-search", "operator",
+        [
+            MapEntry(("1",), ("1", "2"), True, source="operator"),
+            MapEntry(("2",), ("3", "4"), True, source="operator"),
+        ],
+    )
+    app.state.worker.enqueue = AsyncMock()
+    app.state.monitor._hunt_missing_volumes = AsyncMock(
+        return_value={"grabbed": [], "errors": []}
+    )
+    with TestClient(app) as client:
+        url = "/api/manga/book-search/chapters/search/automatic"
+        response = client.post(url, json={"chapter": None, "volume": "2"})
+        repeated = client.post(url, json={"chapter": None, "volume": "2"})
+    assert response.status_code == 200, response.text
+    assert response.json()["queued"] == 2
+    assert repeated.json()["queued"] == 0
+    assert {job["chapter_id"] for job in database.list_jobs()} == {
+        "book-search-3", "book-search-4",
+    }
+    assert app.state.worker.enqueue.await_count == 2
+    app.state.monitor._hunt_missing_volumes.assert_not_awaited()
+
+
+def test_book_loupe_queues_only_selected_chapters_without_whole_book_search(tmp_path: Path):
+    from tankarr.chapter_map import MapEntry
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        library_dir=tmp_path / "library",
+        monitor_enabled=False,
+        metadata_enabled=False,
+        assemble_books_automatically=False,
+    )
+    provision_library_identity(settings)
+    app = create_app(settings)
+    database = app.state.database
+    database.upsert_manga(
+        {
+            "id": "book-search",
+            "provider": "local",
+            "title": "Book Search",
+            "description": "",
+            "authors": [],
+            "status": "ongoing",
+            "available_languages": ["en"],
+        },
+        "en", "all",
+    )
+    database.update_manga("book-search", {"series_unit_override": "volumes"})
+    database.upsert_chapters(
+        "book-search",
+        [
+            {
+                "id": f"book-search-{n}",
+                "provider": "local",
+                "volume": None,
+                "chapter": str(n),
+                "title": "",
+                "language": "en",
+                "groups": [],
+                "publish_at": None,
+                "source_url": f"https://example.test/{n}",
+            }
+            for n in range(1, 6)
+        ],
+    )
+    database.replace_chapter_map(
+        "book-search", "operator",
+        [
+            MapEntry(("1",), ("1", "2"), True, source="operator"),
+            MapEntry(("2",), ("3", "4", "5"), True, source="operator"),
+        ],
+    )
+    database.set_chapter_monitored("book-search-4", False)
+    app.state.worker.enqueue = AsyncMock()
+    app.state.monitor._hunt_missing_volumes = AsyncMock(
+        return_value={"grabbed": [], "errors": []}
+    )
+    with TestClient(app) as client:
+        url = "/api/manga/book-search/chapters/search/automatic?chapters_only=true"
+        response = client.post(url, json={"chapter": None, "volume": "2"})
+        repeated = client.post(url, json={"chapter": None, "volume": "2"})
+    assert response.status_code == 200, response.text
+    assert response.json()["queued"] == 2
+    assert repeated.json()["queued"] == 0
+    assert {job["chapter_id"] for job in database.list_jobs()} == {
+        "book-search-3", "book-search-5",
+    }
+    assert app.state.worker.enqueue.await_count == 2
+
+    app.state.monitor._hunt_missing_volumes.assert_not_awaited()
+
+
+
+def test_chapter_only_policy_blocks_volume_jobs_and_monitor_book_hunts(tmp_path: Path):
+    import asyncio
+    import pytest
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        library_dir=tmp_path / "library",
+        monitor_enabled=False,
+        metadata_enabled=False,
+        enforce_complete_volumes=True,
+        book_upgrade_enabled=True,
+    )
+    provision_library_identity(settings)
+    app = create_app(settings)
+    database = app.state.database
+    assert database.chapter_search_only
+    assert not database.enforce_complete_volumes
+    assert not settings.book_upgrade_enabled
+    database.upsert_manga(
+        {
+            "id": "chapter-only-policy",
+            "provider": "local",
+            "title": "Chapter Only",
+            "description": "",
+            "authors": [],
+            "status": "ongoing",
+            "available_languages": ["en"],
+        },
+        "en", "all",
+    )
+    database.upsert_chapters(
+        "chapter-only-policy",
+        [{
+            "id": "policy-volume-1",
+            "provider": "local",
+            "volume": "1",
+            "chapter": None,
+            "release_unit": "volume",
+            "title": "Volume 1",
+            "language": "en",
+            "groups": [],
+            "publish_at": None,
+            "source_url": "https://example.test/volume",
+        }],
+    )
+    with pytest.raises(ValueError, match="whole-volume downloads"):
+        database.create_job("chapter-only-policy", "policy-volume-1", "en")
+    assert database.preferred_download_candidates("chapter-only-policy") == []
+    async def check_monitor():
+        assert await app.state.monitor._hunt_missing_volumes({
+            "manga": {"id": "chapter-only-policy"},
+            "chapters": [{"volume": "1"}],
+        }) == {"grabbed": [], "errors": [], "searched_volumes": []}
+        assert await app.state.monitor.upgrade_chapters_to_books() == 0
+    asyncio.run(check_monitor())

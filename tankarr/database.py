@@ -580,6 +580,14 @@ CREATE TABLE IF NOT EXISTS volume_monitor_override (
     PRIMARY KEY (manga_id, volume_key)
 );
 
+CREATE TABLE IF NOT EXISTS chapter_monitor_choice (
+    manga_id TEXT NOT NULL REFERENCES manga(id) ON DELETE CASCADE,
+    language TEXT NOT NULL,
+    chapter_key TEXT NOT NULL,
+    monitored INTEGER NOT NULL CHECK(monitored IN (0, 1)),
+    PRIMARY KEY (manga_id, language, chapter_key)
+);
+
 CREATE TABLE IF NOT EXISTS wanted_search_state (
     manga_id TEXT PRIMARY KEY REFERENCES manga(id) ON DELETE CASCADE,
     last_search_at TEXT,
@@ -1011,7 +1019,7 @@ def clean_release_title(value: object) -> str:
 
 # Increment whenever initialize adds or changes a schema migration. The marker is
 # committed only after initialization succeeds; upgrades are backed up beforehand.
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 16
 
 
 class Database:
@@ -1036,6 +1044,9 @@ class Database:
         # Settings.enforce_complete_volumes, kept in sync by the app wiring:
         # the job gates below enforce it whichever path asks for a download.
         self.enforce_complete_volumes = False
+        # This custom deployment pins acquisition to chapters, independently
+        # of the format used to group or assemble the library.
+        self.chapter_search_only = False
 
     def _open(self) -> sqlite3.Connection:
         # A pooled connection is handed to whichever thread asks next, one at
@@ -1568,6 +1579,59 @@ class Database:
                     "WHERE future_monitoring_reason=?",
                     ("No download source linked yet", previous),
                 )
+            self._ensure_column(
+                connection, "chapter_release", "library_added_at", "TEXT"
+            )
+            self._ensure_column(
+                connection,
+                "chapter_release",
+                "library_added_estimated",
+                "INTEGER NOT NULL DEFAULT 0",
+            )
+            if previous_version < 15:
+                providers = sorted(
+                    EXTERNAL_IMPORT_PROVIDERS | {"local", ADOPTED_PROVIDER}
+                )
+                placeholders = ",".join("?" for _ in providers)
+                connection.execute(
+                    f"""
+                    UPDATE chapter_release AS c
+                    SET library_added_at = CASE
+                        WHEN provider IN ({placeholders}) THEN first_seen_at
+                        ELSE (SELECT MIN(j.updated_at) FROM download_job j
+                              WHERE j.chapter_id=c.id AND j.manga_id=c.manga_id
+                                AND j.status='completed')
+                        END
+                    WHERE downloaded=1 AND library_added_at IS NULL
+                    """,
+                    providers,
+                )
+                connection.execute(
+                    f"""UPDATE chapter_release SET library_added_estimated=1
+                        WHERE downloaded=1 AND library_added_at IS NOT NULL
+                        AND provider NOT IN ({placeholders})""",
+                    providers,
+                )
+            connection.execute(
+                """CREATE TRIGGER IF NOT EXISTS chapter_library_insert
+                   AFTER INSERT ON chapter_release
+                   WHEN NEW.downloaded=1 AND NEW.library_added_at IS NULL
+                   BEGIN
+                     UPDATE chapter_release SET library_added_at=NEW.first_seen_at
+                     WHERE id=NEW.id;
+                   END"""
+            )
+            connection.execute(
+                """CREATE TRIGGER IF NOT EXISTS chapter_library_transition
+                   AFTER UPDATE OF downloaded ON chapter_release
+                   WHEN OLD.downloaded <> NEW.downloaded
+                   BEGIN
+                     UPDATE chapter_release
+                     SET library_added_at=CASE WHEN NEW.downloaded=1 THEN NEW.updated_at END,
+                         library_added_estimated=0
+                     WHERE id=NEW.id;
+                   END"""
+            )
             install_revision_triggers(connection)
             install_status_revision_triggers(connection)
             if previous_version < SCHEMA_VERSION:
@@ -1822,6 +1886,9 @@ class Database:
                        COUNT(DISTINCT CASE WHEN c.downloaded = 1 THEN
                            COALESCE(c.volume, '') || ':' || COALESCE(c.chapter, c.id)
                        END) AS downloaded_count,
+                       MAX(CASE WHEN c.downloaded=1 THEN c.library_added_at END) AS last_library_update,
+                       MAX(CASE WHEN c.downloaded=1 AND c.library_added_estimated=1
+                           THEN c.library_added_at END) AS last_estimated_arrival,
                        COUNT(DISTINCT CASE
                            WHEN NULLIF(trim(c.chapter), '') IS NOT NULL THEN
                                COALESCE(c.volume, '') || ':' || c.chapter
@@ -2117,6 +2184,9 @@ class Database:
                        COUNT(DISTINCT CASE WHEN c.downloaded = 1 THEN
                            COALESCE(c.volume, '') || ':' || COALESCE(c.chapter, c.id)
                        END) AS downloaded_count,
+                       MAX(CASE WHEN c.downloaded=1 THEN c.library_added_at END) AS last_library_update,
+                       MAX(CASE WHEN c.downloaded=1 AND c.library_added_estimated=1
+                           THEN c.library_added_at END) AS last_estimated_arrival,
                        COUNT(DISTINCT CASE
                            WHEN NULLIF(trim(c.chapter), '') IS NOT NULL THEN
                                COALESCE(c.volume, '') || ':' || c.chapter
@@ -2903,6 +2973,7 @@ class Database:
                 """,
                 updates,
             )
+        self._apply_chapter_monitor_choices(connection, manga_id)
         return dict(counts)
 
     @staticmethod
@@ -3829,6 +3900,9 @@ class Database:
             if cursor.rowcount != 1:
                 raise KeyError(manga_id)
             connection.execute(
+                "DELETE FROM chapter_monitor_choice WHERE manga_id=?", (manga_id,)
+            )
+            connection.execute(
                 "UPDATE chapter_release SET monitored=?, updated_at=? WHERE manga_id=?",
                 (int(monitor_existing), now, manga_id),
             )
@@ -3876,10 +3950,23 @@ class Database:
             manga_id, chapter_ids, include_active=False
         )
 
-    def chapter_recovery_candidates(self, manga_id: str) -> list[dict[str, Any]]:
+    def chapter_recovery_candidates(
+        self,
+        manga_id: str,
+        chapter_ids: Iterable[str] | None = None,
+        *,
+        include_active: bool = False,
+        explain: dict[str, list[str]] | None = None,
+        downloadable: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> list[dict[str, Any]]:
         """Explicit chapter recovery, retaining normal safety and dedupe gates."""
         return self._preferred_missing_releases(
-            manga_id, None, include_active=False, unit_override="chapters"
+            manga_id,
+            chapter_ids,
+            include_active=include_active,
+            unit_override="chapters",
+            explain=explain,
+            downloadable=downloadable,
         )
 
     def wanted_inputs(self) -> dict[str, Any]:
@@ -4145,6 +4232,7 @@ class Database:
         include_active: bool,
         unit_override: str | None = None,
         explain: dict[str, list[str]] | None = None,
+        downloadable: Callable[[dict[str, Any]], bool] | None = None,
     ) -> list[dict[str, Any]]:
         def rejected(release: dict[str, Any], reason: str) -> None:
             if explain is not None:
@@ -4165,7 +4253,9 @@ class Database:
                 for release in self.list_all_chapters(manga_id):
                     rejected(release, "The library is explicitly marked up to date")
             return []
-        if self.enforce_complete_volumes:
+        if self.chapter_search_only:
+            unit_override = "chapters"
+        if self.enforce_complete_volumes and not self.chapter_search_only:
             # Complete volumes only: explicit chapter recovery has nothing to
             # offer, and every other search selects books, even for a series
             # whose unit would otherwise be chapters, so a book is never
@@ -4367,7 +4457,7 @@ class Database:
                 else row
                 for row in chapters
             ]
-        if _unit_info["unit"] == "volumes" and operator_volumes:
+        if _unit_info["unit"] == "volumes" and operator_volumes and not self.chapter_search_only:
             owned_books = {
                 volume
                 for release in all_chapters
@@ -4561,6 +4651,19 @@ class Database:
             excluded(releases, monitored_releases, "This release is not monitored")
             if not monitored_releases:
                 continue
+            if downloadable is not None:
+                supported = [row for row in monitored_releases if downloadable(row)]
+                excluded(
+                    monitored_releases,
+                    supported,
+                    "Download provider is not configured for this release",
+                )
+                # An active job must still be reported even if its provider
+                # is no longer configured, so a second click cannot duplicate it.
+                if not supported and key not in active_by_logical_key:
+                    continue
+                if supported:
+                    monitored_releases = supported
             unblocked = [
                 release
                 for release in monitored_releases
@@ -4673,6 +4776,69 @@ class Database:
                 ids,
             )
         return cursor.rowcount
+
+    def _operator_chapter_labels(self, connection: sqlite3.Connection, manga_id: str) -> set[str]:
+        owners: dict[str, set[str]] = defaultdict(set)
+        for entry in self._chapter_map_connection(connection, manga_id, raw=True):
+            if entry.source != "operator" or not entry.exact or len(entry.volumes) != 1:
+                continue
+            for value in entry.chapters:
+                label = canonical_number(value)
+                if label is not None:
+                    owners[label].add(entry.volumes[0])
+        return {label for label, volumes in owners.items() if len(volumes) == 1}
+
+    def chapter_monitor_choices(self, manga_id: str, language: str) -> dict[str, bool]:
+        with self.connect() as connection:
+            return {
+                str(row["chapter_key"]): bool(row["monitored"])
+                for row in connection.execute(
+                    "SELECT chapter_key, monitored FROM chapter_monitor_choice WHERE manga_id=? AND language=?",
+                    (manga_id, language),
+                )
+            }
+
+    def _apply_chapter_monitor_choices(self, connection: sqlite3.Connection, manga_id: str) -> int:
+        choices = {
+            (row["language"], row["chapter_key"]): int(row["monitored"])
+            for row in connection.execute(
+                "SELECT language, chapter_key, monitored FROM chapter_monitor_choice WHERE manga_id=?",
+                (manga_id,),
+            )
+        }
+        if not choices:
+            return 0
+        labels = self._operator_chapter_labels(connection, manga_id)
+        updates = []
+        for row in connection.execute(
+            "SELECT id, language, chapter, monitored FROM chapter_release WHERE manga_id=? AND release_unit='chapter' AND numbering_status='mapped'",
+            (manga_id,),
+        ):
+            label = canonical_number(row["chapter"])
+            choice = choices.get((row["language"], label))
+            if label in labels and choice is not None and choice != row["monitored"]:
+                updates.append((choice, utc_now(), row["id"]))
+        connection.executemany("UPDATE chapter_release SET monitored=?, updated_at=? WHERE id=?", updates)
+        return len(updates)
+
+    def set_mapped_chapter_monitored(self, manga_id: str, chapter: str, monitored: bool) -> int:
+        label = canonical_number(chapter)
+        with self.write_snapshot():
+            with self.connect() as connection:
+                manga = connection.execute("SELECT preferred_language FROM manga WHERE id=?", (manga_id,)).fetchone()
+                if manga is None:
+                    raise KeyError(manga_id)
+                if label is None or label not in self._operator_chapter_labels(connection, manga_id):
+                    raise ValueError("Chapter is not uniquely defined by the saved book boundaries")
+                connection.execute(
+                    "INSERT INTO chapter_monitor_choice (manga_id, language, chapter_key, monitored) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(manga_id, language, chapter_key) DO UPDATE SET monitored=excluded.monitored",
+                    (manga_id, manga["preferred_language"], label, int(monitored)),
+                )
+                updated = self._apply_chapter_monitor_choices(connection, manga_id)
+                # Also invalidate series/library snapshots for a choice with no release yet.
+                connection.execute("UPDATE manga SET updated_at=? WHERE id=?", (utc_now(), manga_id))
+                return updated
 
     def set_chapter_monitored(self, chapter_id: str, monitored: bool) -> int:
         """Toggle monitoring for every release of one logical chapter."""
@@ -7442,6 +7608,66 @@ class Database:
             ).fetchall()
         return [self._decode_chapter(row) for row in rows]
 
+    def record_volume_cover(
+        self,
+        chapter: dict[str, Any],
+        before: str,
+        archive: dict[str, Any],
+        content_sha256: str | None,
+    ) -> None:
+        """Advance the existing file ledgers in the caller's write snapshot."""
+
+        chapter_id = chapter["id"]
+        digest = archive["sha256"]
+        with self.connect() as connection:
+            changed = connection.execute(
+                """
+                UPDATE chapter_release
+                SET library_sha256=?, local_import_sha256=?, pages=?, updated_at=?
+                WHERE id=? AND downloaded=1 AND provider<>? AND library_path=?
+                    AND library_sha256 IS ? AND local_import_sha256 IS ?
+                """,
+                (
+                    digest,
+                    content_sha256,
+                    archive["page_count"],
+                    utc_now(),
+                    chapter_id,
+                    ADOPTED_PROVIDER,
+                    chapter["library_path"],
+                    chapter["library_sha256"],
+                    chapter["local_import_sha256"],
+                ),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("Volume ledger changed during cover publication")
+            # Only receipts still bound to these exact bytes can follow the change.
+            connection.execute(
+                """UPDATE deletion_operation SET replacement_sha256=?
+                   WHERE replacement_chapter_id=? AND replacement_sha256=?""",
+                (digest, chapter_id, before),
+            )
+            connection.execute(
+                """UPDATE download_job SET language_evidence_json=json_set(
+                     language_evidence_json, '$.archive.sha256', ?,
+                     '$.archive.size', ?, '$.archive.page_count', ?)
+                   WHERE chapter_id=? AND json_valid(language_evidence_json)
+                     AND json_extract(language_evidence_json, '$.archive.sha256')=?""",
+                (digest, archive["size"], archive["page_count"], chapter_id, before),
+            )
+            if archive["inserted"]:
+                connection.execute(
+                    "UPDATE reader_bookmark SET page_index=page_index+1 WHERE chapter_id=?",
+                    (chapter_id,),
+                )
+            connection.execute(
+                "DELETE FROM page_quality WHERE chapter_id=?", (chapter_id,)
+            )
+            connection.execute(
+                "DELETE FROM chapter_content_alignment WHERE manga_id=? AND book_sha256=?",
+                (chapter["manga_id"], before),
+            )
+
     def chapter_archive_sha256(self, chapter_id: str) -> str | None:
         """Return the newest valid hash persisted by a completed import job."""
 
@@ -7630,6 +7856,8 @@ class Database:
             ).fetchone()
             if chapter is None or str(chapter["manga_id"]) != manga_id:
                 raise KeyError(chapter_id)
+            if self.chapter_search_only and is_volume_release(dict(chapter)):
+                raise ValueError("Chapter-only acquisition: whole-volume downloads are disabled")
             refusal = self._volumes_only_refusal(connection, manga_id, chapter)
             if refusal:
                 raise VolumesOnlyRefusal(refusal)
@@ -8015,6 +8243,8 @@ class Database:
                 (job_id,),
             ).fetchone()
             if release is not None:
+                if self.chapter_search_only and is_volume_release(dict(release)):
+                    raise ValueError("Chapter-only acquisition: whole-volume downloads are disabled")
                 refusal = self._volumes_only_refusal(
                     connection, str(release["manga_id"]), release
                 )
@@ -10387,6 +10617,11 @@ class Database:
     @staticmethod
     def _decode_manga(row: sqlite3.Row) -> dict[str, Any]:
         result = dict(row)
+        if "last_estimated_arrival" in result:
+            estimate = result.pop("last_estimated_arrival")
+            result["last_library_update_estimated"] = bool(
+                estimate and estimate == result["last_library_update"]
+            )
         result["manual_metadata"] = json.loads(
             result.pop("manual_metadata_json", None) or "null"
         )
@@ -10749,6 +10984,7 @@ class Database:
         ):
             canonical = None
         result["chapter"] = canonical
+        result["library_added_estimated"] = bool(result.get("library_added_estimated"))
         result["downloaded"] = bool(result["downloaded"])
         result["monitored"] = bool(result.get("monitored", 1))
         return result

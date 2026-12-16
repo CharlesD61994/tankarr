@@ -16,6 +16,8 @@ function data(books: SeriesBookGroup[], values: Partial<SeriesUnits> = {}): Seri
 function view(groups: SeriesUnits, bookmark?: import("../types").ReaderLink["bookmark"], ongoing = false) {
   const actions = {
     bookmark, busy: false, readerLabel: "Stump", readerUrl: (id: string) => id === "owned-book" ? "https://reader.example/book/owned-book" : undefined,
+    onAssembleBook: vi.fn(), onAssembleAll: vi.fn(),
+    bookCoverUrl: (item: SeriesBookGroup) => `/api/reader/books/${item.volume}/pages/0`,
     onSetBookMonitoring: vi.fn(), onAutomaticSearchBook: vi.fn(), onSearchBook: vi.fn(), onDeleteBookFiles: vi.fn(), onRetireDuplicates: vi.fn(), onSetBoundaries: vi.fn(),
     renderChapterRows: (chapters: SeriesUnitChapter[]) => chapters.map((item) => <tr key={item.key}><td>{`Chapter ${item.chapter}`}</td></tr>),
   };
@@ -173,8 +175,7 @@ it("puts the primary action on the row and the rest behind the menu", () => {
   const missing = book("3", [chapter("4")], { plan_state: "missing" });
   const { actions } = view(data([assemble, owned, missing]));
   expect(screen.queryByRole("button", { name: "Assemble book 1" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Automatically search book 1" }));
-  expect(actions.onAutomaticSearchBook).toHaveBeenCalledWith(assemble);
+  expect(screen.queryByRole("button", { name: "Automatically search book 1" })).toBeNull();
   expect(screen.getByRole("link", { name: "Read book 2 in Stump" }).getAttribute("href")).toBe("https://reader.example/book/owned-book");
   fireEvent.change(screen.getByLabelText("Monitoring for book 2"), { target: { value: "ignored" } });
   expect(actions.onSetBookMonitoring).toHaveBeenCalledWith(owned, "ignored");
@@ -185,7 +186,7 @@ it("puts the primary action on the row and the rest behind the menu", () => {
   fireEvent.click(screen.getByRole("button", { name: "Delete files for book 2" }));
   expect(actions.onDeleteBookFiles).toHaveBeenCalledWith(owned);
   fireEvent.click(screen.getByRole("button", { name: "Automatically search book 3" }));
-  expect(actions.onAutomaticSearchBook).toHaveBeenCalledWith(missing);
+  expect(actions.onAutomaticSearchBook).toHaveBeenCalledWith(missing, true);
 });
 
 it("filters to problems only and explains an all-clear series", () => {
@@ -312,4 +313,43 @@ it("offers a volume cover choice and shows the current poster", () => {
   expect(screen.getByRole("img", { name: "Book 4" }).getAttribute("src")).toContain("/volumes/4");
   fireEvent.click(screen.getByRole("button", { name: "Choose cover for book 4" }));
   expect(choose).toHaveBeenCalledOnce();
+});
+
+it("shows the selected volume file's acquisition date and marks reconstructed times", () => {
+  const file = { id: "owned-book", title: "Book", provider: "local", source_name: null, language: "en", pages: 34,
+    library_path: "book.cbz", library_added_at: "2026-01-02T10:00:00Z", library_added_estimated: true };
+  view(data([book("1", [], { owned: true, open_release_id: file.id, files: [{ ...file, id: "other", library_added_at: null }, file] })]));
+  const time = screen.getByText(/Added .*\(estimated\)/);
+  expect(time.getAttribute("datetime")).toBe(file.library_added_at);
+});
+
+
+it("offers manual assembly only for eligible books and includes every eligible volume in the batch", () => {
+  const ready = book("1", [chapter("1", { downloaded: true })], { can_assemble: true });
+  const second = book("2", [chapter("2", { downloaded: true })], { can_assemble: true });
+  const partial = book("3", [chapter("3")]);
+  const owned = book("4", [], { owned: true });
+  const ignored = book("5", [chapter("5", { downloaded: true })], { can_assemble: true, ignored: true });
+  const { actions } = view(data([ready, second, partial, owned, ignored]));
+  fireEvent.click(screen.getByRole("button", { name: "Assemble volume 1" }));
+  expect(actions.onAssembleBook).toHaveBeenCalledWith(ready);
+  expect(screen.queryByRole("button", { name: "Assemble volume 3" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Assemble volume 4" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Assemble volume 5" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Assemble all available volumes (2)" }));
+  expect(actions.onAssembleAll).toHaveBeenCalledWith([ready, second]);
+});
+
+
+it("displays a miniature only for owned volumes and retains accessible search and reader actions", () => {
+  view(data([
+    book("1", [], { owned: true, status: "owned", open_release_id: "owned-book" }),
+    book("2", [chapter("2")]),
+  ]));
+  const owned = screen.getByRole("region", { name: "Book 1" });
+  const missing = screen.getByRole("region", { name: "Book 2" });
+  expect(within(owned).getByRole("img", { name: "Book 1" }).getAttribute("src")).toContain("/api/reader/books/1/pages/0");
+  expect(within(missing).queryByRole("img")).toBeNull();
+  expect(within(owned).getByRole("link", { name: "Read book 1 in Stump" })).toBeTruthy();
+  expect(within(missing).getByRole("button", { name: "Automatically search book 2" })).toBeTruthy();
 });

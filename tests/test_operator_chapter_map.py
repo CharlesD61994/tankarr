@@ -317,3 +317,96 @@ def test_a_reading_of_the_books_is_stored_as_its_own_source(mapped_series):
     assert client.put(url, json=overlapping).status_code == 422
     backwards = {"books": [{"volume": "1", "first_chapter": "5", "last_chapter": "3"}]}
     assert client.put(url, json=backwards).status_code == 422
+
+
+def test_mapped_chapter_monitoring_survives_late_sources(tmp_path):
+    from tankarr.series_units import load_series_units
+
+    database, _service, _reader = make_service(tmp_path)
+    database.upsert_manga(manga(), "en", "all")
+    database.update_manga("manga-1", {"series_unit_override": "volumes"})
+    database.replace_chapter_map("manga-1", "operator", [
+        MapEntry(volumes=("1",), chapters=("1", "2"), exact=True, source="operator"),
+    ])
+    assert database.set_mapped_chapter_monitored("manga-1", "1", False) == 0
+    assert database.set_mapped_chapter_monitored("manga-1", "2", True) == 0
+    with pytest.raises(ValueError):
+        database.set_mapped_chapter_monitored("manga-1", "99", True)
+
+    def slots():
+        units = load_series_units(database, "manga-1")
+        return {row["chapter"]: row for book in units["books"] for row in book["chapters"]}
+
+    assert slots()["1"]["operator_selectable"]
+    assert not slots()["1"]["monitored"]
+    assert slots()["2"]["monitored"]
+    database.upsert_chapters("manga-1", [chapter("late-1", "1", volume="1")], monitor_new=True)
+    database.upsert_chapters("manga-1", [chapter("late-2", "2", volume="1")], monitor_new=False)
+    assert not database.get_chapter("late-1")["monitored"]
+    assert database.get_chapter("late-2")["monitored"]
+    assert not slots()["1"]["monitored"]
+    assert slots()["2"]["monitored"]
+    database.configure_monitor_mode("manga-1", "none")
+    assert database.chapter_monitor_choices("manga-1", "en") == {}
+
+
+def test_verified_map_round_trip_and_catalogue_refresh(mapped_series):
+    database, service, client = mapped_series
+    expected = [{"volume": "1", "first_chapter": "1"}, {"volume": "2", "first_chapter": "6"}]
+    body = {"boundaries": expected, "mode": "replace", "last_chapter": "10"}
+    result = save(client, body)
+    assert result["boundaries"] == expected
+    assert result["intervals"][-1]["last_chapter"] == "10"
+    database.replace_chapter_map(
+        "manga-1", "mangabaka",
+        [MapEntry(volumes=("1",), chapters=("2",), exact=False, source="mangabaka")],
+    )
+    app = FastAPI()
+    register_chapter_map_routes(app, database, service)
+    with TestClient(app) as reopened:
+        response = reopened.get(URL)
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["boundaries"] == expected
+        assert response.json()["saved_last_chapter"] == "10"
+
+
+
+def test_explicit_ordered_signed_book_map(mapped_series):
+    from tankarr.chapter_map import ordered_book_chapters
+
+    database, _service, client = mapped_series
+    books = [
+        {"volume": "1", "chapters": ["1", "2"]},
+        {"volume": "2", "chapters": ["-108", "-107"]},
+        {"volume": "3", "chapters": ["-99", "3", "4"]},
+    ]
+    result = save(client, {"books": books, "mode": "replace"})
+    assert result["books"] == books
+    reopened = client.get(URL).json()
+    assert reopened["books"] == books
+    assert reopened["requires_exact_map"] is True
+    assert ordered_book_chapters(database.chapter_map("manga-1"), "3") == ["-99", "3", "4"]
+    assert client.put(URL, params={"dry_run": "true"}, json={"books": [
+        {"volume": "1", "chapters": ["-1"]},
+        {"volume": "2", "chapters": ["-1"]},
+    ]}).status_code == 422
+    exported = client.get(URL + "/source-chapters").json()
+    assert exported["books"] == books
+    assert exported["releases"]
+
+
+
+def test_catalogue_count_does_not_silently_extend_new_map(mapped_series):
+    database, _service, client = mapped_series
+    database.upsert_chapters("manga-1", [chapter(f"ch-{n}", str(n)) for n in range(5, 11)])
+    database.save_series_metadata(
+        "manga-1", {"chapter_count": 174, "provenance": {"chapter_count": "test catalogue"}},
+        artwork_path=None, artwork_sha256=None, artwork_media_type=None, source_status=[],
+    )
+    diagnostics = client.get(URL).json()["diagnostics"]
+    assert diagnostics["catalogue_count"] == 174
+    assert diagnostics["observed_last_chapter"] == "10"
+    assert diagnostics["suspect_count"] is True
+    assert client.put(URL, params={"dry_run": "true"}, json=BOUNDARIES).status_code == 422
+    result = save(client, {**BOUNDARIES, "last_chapter": "10"})
+    assert result["saved_last_chapter"] == "10"

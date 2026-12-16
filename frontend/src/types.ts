@@ -258,7 +258,7 @@ export type VolumeArtworkUpdate = {
   artwork_url: string | null;
   artwork_sha256: string | null;
   metadata: VolumeMetadata | null;
-  library: { updated?: number; errors?: { error?: string }[]; book_covers_written?: number };
+  library: { checked?: number; embedded?: number; updated?: number; errors?: { error?: string }[]; book_covers_written?: number };
   komga: ArtworkSelectionUpdate["komga"];
 };
 
@@ -370,7 +370,12 @@ export type MetadataRefreshResult = {
   };
 };
 
-export type Chapter = {
+export type LibraryArrival = {
+  library_added_at?: string | null;
+  library_added_estimated?: boolean;
+};
+
+export type Chapter = LibraryArrival & {
   selection?: { selected: boolean; reasons: string[]; source_class: string; source_priority: number; next_retry_at: number | null };
   /** "volume" for a whole book listed among the releases, else a chapter. */
   release_unit?: string | null;
@@ -468,15 +473,40 @@ export type ChapterIndex = {
 
 export type ChapterMapBoundary = { volume: string; first_chapter: string };
 
+export type ExactBookMap = { volume: string; chapters: string[] };
+export type WikipediaBookMap = {
+  books: ExactBookMap[];
+  missing_volumes: string[];
+  unresolved: { volume: string; description: string }[];
+  unresolved_count: number;
+  duplicates: string[];
+  duplicate_entries?: { volume: string; position: number; label: string; description: string }[];
+  resolved_duplicates?: { volume: string; position: number; label: string; description: string; matched_label: string }[];
+  source: string;
+  language: string;
+  article: string;
+  url: string;
+  revision?: number;
+  expected_books?: number | null;
+  warnings: string[];
+  can_import: boolean;
+};
+export type ChapterMapDiagnostics = { catalogue_count?: number | string | null; catalogue_count_source?: string | null; provider_last_chapter?: number | string | null; observed_last_chapter?: string | null; observed_distinct_chapters: number; suspect_count: boolean; manual_count?: number | null };
 export type ChapterMapState = {
+  books?: ExactBookMap[];
+  requires_exact_map?: boolean;
+  diagnostics?: ChapterMapDiagnostics;
   boundaries: ChapterMapBoundary[];
   suggestions: ChapterMapBoundary[];
   last_known_chapter: string | null;
+  saved_last_chapter?: string | null;
   warnings: string[];
   revision: string;
 };
 
 export type ChapterMapPreview = {
+  books?: ExactBookMap[];
+  diagnostics?: ChapterMapDiagnostics;
   boundaries: ChapterMapBoundary[];
   intervals: { volume: string; first_chapter: string; last_chapter: string; chapters: string[] }[];
   warnings: string[];
@@ -606,6 +636,8 @@ export type AuthorCredit = {
 };
 
 export type Manga = MangaSummary & {
+  last_library_update?: string | null;
+  last_library_update_estimated?: boolean;
   preferred_source_key?: string | null;
   created_at: string;
   monitor_mode: MonitorMode;
@@ -1719,8 +1751,8 @@ export type TorrentContents = {
   skipped: { path?: string; reason?: string }[];
 };
 
-export type SeriesUnitFile = { id: string; title: string; provider: string; source_name: string | null; language: string; pages: number | null; library_path: string | null };
-export type SeriesUnitChapter = ChapterSlot & { files: SeriesUnitFile[]; open_release_id: string | null; pages: number | null; missing: boolean; content_verdict?: "inside" | "outside" | "ambiguous" };
+export type SeriesUnitFile = LibraryArrival & { id: string; title: string; provider: string; source_name: string | null; language: string; pages: number | null; library_path: string | null; library_sha256?: string | null };
+export type SeriesUnitChapter = ChapterSlot & { files: SeriesUnitFile[]; open_release_id: string | null; pages: number | null; missing: boolean; operator_selectable?: boolean; content_verdict?: "inside" | "outside" | "ambiguous" };
 export type SeriesBookGroup = {
   key: string; volume: string; expected: boolean; owned: boolean; monitored: boolean; ignored: boolean;
   volume_monitor_state: VolumeMonitorState; status: "owned" | "covered_by_chapters" | "missing" | "unmapped";

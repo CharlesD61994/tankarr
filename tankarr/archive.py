@@ -4,15 +4,20 @@ import ctypes
 import errno
 import hashlib
 import os
+import re
 import shutil
 import sys
 import uuid
 import zipfile
+from copy import copy
 from functools import cache
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from tankarr.comicinfo import build_comic_info
+from PIL import Image
+
+from tankarr.comicinfo import build_comic_info, cover_comic_info, refresh_book_info
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif")
 MAX_COMIC_INFO_BYTES = 2 * 1024**2
@@ -116,23 +121,7 @@ def replace_comic_info(
 
     partial = path.with_name(f".{path.name}.comicinfo-{uuid.uuid4().hex}.partial")
     try:
-        with (
-            zipfile.ZipFile(path) as source,
-            zipfile.ZipFile(partial, "w", allowZip64=True) as target,
-        ):
-            target.comment = source.comment
-            target.writestr("ComicInfo.xml", comic_info)
-            for item in source.infolist():
-                if item.filename == "ComicInfo.xml":
-                    continue
-                with (
-                    source.open(item) as reader,
-                    target.open(item, "w", force_zip64=True) as writer,
-                ):
-                    shutil.copyfileobj(reader, writer, length=1024 * 1024)
-        after = validate_cbz(partial)
-        with partial.open("rb") as handle:
-            os.fsync(handle.fileno())
+        after = _rewrite_cbz(path, partial, comic_info)
         os.replace(partial, path)
         fsync_directory(path.parent)
         return {**after, "changed": True}
@@ -298,3 +287,110 @@ def count_archive_pages(path: Path) -> int:
             for name in archive.namelist()
             if not name.endswith("/") and Path(name).suffix.lower() in IMAGE_SUFFIXES
         )
+
+
+def _rewrite_cbz(
+    path: Path,
+    partial: Path,
+    comic_info: bytes,
+    *,
+    cover: tuple[str, bytes] | None = None,
+    replace: str | None = None,
+) -> dict[str, Any]:
+    """Stream the unchanged members into a validated, durable sibling archive."""
+
+    if len(comic_info) > MAX_COMIC_INFO_BYTES:
+        raise ValueError("ComicInfo.xml exceeds the 2 MiB metadata limit")
+    with (
+        zipfile.ZipFile(path) as source,
+        zipfile.ZipFile(partial, "x", allowZip64=True) as target,
+    ):
+        target.comment = source.comment
+        target.writestr("ComicInfo.xml", comic_info)
+        if cover:
+            target.writestr(*cover)
+        for item in source.infolist():
+            if item.filename in ("ComicInfo.xml", replace):
+                continue
+            with (
+                source.open(item) as reader,
+                target.open(copy(item), "w", force_zip64=True) as writer,
+            ):
+                shutil.copyfileobj(reader, writer, length=1024 * 1024)
+    after = validate_cbz(partial)
+    with partial.open("rb") as handle:
+        os.fsync(handle.fileno())
+    return after
+
+
+def stage_volume_cover(
+    path: Path, partial: Path, image: bytes | None, *, refreshed: bytes | None = None
+) -> dict[str, Any] | None:
+    """Prepare a replacement without touching the source or dropping an uncertain page."""
+
+    from tankarr.native_reader import archive_page_names
+
+    snapshot = read_comic_info(path)
+    if image is None:
+        # A poster generated from this very CBZ needs only the metadata
+        # refresh, including any existing page annotations.
+        if refreshed is None:
+            return None
+        comic_info = refresh_book_info(snapshot["comic_info"], refreshed)
+        if comic_info == snapshot["comic_info"]:
+            return None
+        return {**_rewrite_cbz(path, partial, comic_info), "inserted": False}
+    with Image.open(BytesIO(image)) as opened:
+        suffix = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}[opened.format]
+        dimensions = opened.size
+        opened.verify()
+    name = "0-cover" + suffix
+    with zipfile.ZipFile(path) as source:
+        names = source.namelist()
+        pages = archive_page_names(source)
+        if (
+            not pages
+            or len(pages) != snapshot["page_count"]
+            or len(set(names)) != len(names)
+        ):
+            raise ValueError("Ambiguous CBZ page list")
+        # Some imports put cover.jpg first in the ZIP, ahead of numbered
+        # pages that sort before it in a natural-order reader.
+        cover_name = re.compile(r"(?:0+[ _.-]*)?(?:front[ _.-]*)?cover", re.I)
+        page_names = set(pages)
+        physical = next(item for item in names if item in page_names)
+        if physical != pages[0] and cover_name.fullmatch(Path(physical).stem):
+            pages = (physical, *(page for page in pages if page != physical))
+        first = pages[0]
+        member = source.getinfo(first)
+        same = member.file_size == len(image) and source.read(member) == image
+        named = cover_name.fullmatch(Path(first).stem)
+        comic_info, replace = cover_comic_info(
+            snapshot["comic_info"],
+            len(pages),
+            first_is_cover=same or bool(named),
+            image_size=len(image),
+            dimensions=dimensions,
+            refreshed=refreshed,
+        )
+        if same and comic_info == snapshot["comic_info"]:
+            return None
+        if name in names and name != first:
+            raise ValueError("Cover filename already in use")
+        # Even a page about to be replaced must pass its original CRC check.
+        if replace and not same:
+            with source.open(member) as reader:
+                while reader.read(1024 * 1024):
+                    pass
+    after = _rewrite_cbz(
+        path,
+        partial,
+        comic_info,
+        cover=(name, image),
+        replace=first if replace else None,
+    )
+    expected = (name, *pages[int(replace) :])
+    with zipfile.ZipFile(partial) as result:
+        if archive_page_names(result) != expected or result.read(name) != image:
+            raise ValueError("Unexpected CBZ page order after embedding")
+    return {**after, "inserted": not replace}

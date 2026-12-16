@@ -83,17 +83,31 @@ published as `cover.jpg` in the series folder, as a poster next to each book
 (`Book name.cbz` gets `Book name.jpg`) and to a managed Komga or Stump.
 
 A single book can have its own cover. **Choose cover** on that book uploads
-one, and **Remove custom cover** returns to the automatic choice. The same
-poster can be supplied as a file beside the book, using the base name Tankarr
-already writes (`Series - v004 [en].cbz` and `Series - v004 [en].jpg`). Either
-choice outranks the catalogue cover and the archive's first page, and a
-metadata refresh does not replace it. A book assembled from chapters keeps
-that poster as well: refresh will not substitute an internal story page while
-the poster or the manual cover is present.
+one. You can also supply a poster with the same base name as the book, such as
+`Series - v004 [en].jpg` beside `Series - v004 [en].cbz`. A metadata refresh
+keeps either choice, including on books assembled from chapters.
 
-`POST /api/manga/{id}/volumes/{volume}/artwork-upload` stores the image with
-the same checks as a series cover (JPEG, PNG, WebP, GIF or AVIF, at most
-20 MiB). `DELETE` on that path removes the custom cover.
+**Save cover** keeps the external JPEG and embeds the image in each managed
+CBZ for that volume. Automatic publication of a catalogue cover follows the
+same path. A poster extracted from the book itself already comes from the
+first page, so Tankarr does not insert it again. The book uses the original
+static JPEG, PNG or WebP when it is within the 20 MiB limit and needs no
+orientation correction. Other accepted images use the normalized JPEG.
+
+Tankarr replaces a first image marked `FrontCover`, explicitly named as a
+cover or identical to the chosen image. Otherwise it inserts a page and
+shifts page annotations and the built-in reader's bookmark. An unmarked,
+numbered cover can therefore remain as page two. **Remove custom cover**
+releases the manual choice. If no catalogue cover is available, the current
+first page becomes the automatic fallback. This does not undo a replacement.
+
+`POST /api/manga/{id}/volumes/{volume}/artwork-upload` accepts JPEG, PNG,
+WebP, GIF and AVIF up to 20 MiB. The response reports the number of targeted
+files in `library.checked` and successful embeddings in `library.embedded`.
+Each CBZ is staged, validated and swapped independently. A failed embedding
+leaves the saved poster available. Startup resolves an interrupted swap
+against the committed SQLite hashes before the library is organized.
+`DELETE` on the same path releases the manual choice.
 
 ## Acquisition channels and the order they are tried
 
@@ -457,6 +471,25 @@ source carries the same measured length. A background audit
 measures the chapters already in the library and replaces the unreadable ones
 when another source has them. When no other source has the chapter, the file is
 kept: a verdict alone never deletes anything.
+
+## Library dates
+
+**Sort: Date Added** uses the creation date of the series. **Sort: Last updated**
+starts with the most recent chapter or book added to each series in its selected
+language. Reverse the direction to see the oldest updates first. Series without
+a known arrival stay at the end in both directions.
+
+The chapter and book rows show when the file entered the library. Catalogue
+refreshes, renames and edits to metadata keep the original date. Removing a
+file removes its date from the calculation. A new download after removal gets
+a new date.
+
+Earlier versions recorded the first appearance of imported files. For downloads
+that were listed before acquisition, the migration uses the earliest completed
+job's timestamp as an estimate. Moving a file could have changed that timestamp.
+If there is no record, the date stays unknown. The API exposes
+`library_added_at` on releases, `last_library_update` on series and the
+corresponding `library_added_estimated` and `last_library_update_estimated` flags.
 
 ## Safe library management
 

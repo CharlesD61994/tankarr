@@ -130,10 +130,18 @@ class BookVerificationRequest(BaseModel):
     note: str = Field(min_length=1, max_length=32_768)
 
 
+class ExactBookMapItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", coerce_numbers_to_str=True)
+
+    volume: str = Field(min_length=1, max_length=32, pattern=r"^\d+(?:\.\d+)?$")
+    chapters: list[str] = Field(min_length=1, max_length=10000)
+
+
 class ChapterMapRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", coerce_numbers_to_str=True)
 
-    boundaries: list[ChapterMapBoundaryRequest] = Field(min_length=1, max_length=500)
+    boundaries: list[ChapterMapBoundaryRequest] | None = Field(default=None, min_length=1, max_length=500)
+    books: list[ExactBookMapItem] | None = Field(default=None, min_length=1, max_length=500)
     mode: Literal["merge", "replace"] = "merge"
     last_chapter: str | None = Field(
         default=None, max_length=32, pattern=r"^\d+(?:\.\d+)?$"

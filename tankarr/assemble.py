@@ -13,6 +13,7 @@ import stat
 import tempfile
 import zipfile
 from collections import defaultdict
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import asdict
 from decimal import Decimal
@@ -22,7 +23,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 
 from tankarr.archive import IMAGE_SUFFIXES, MAX_COMIC_INFO_BYTES, package_cbz_validated
-from tankarr.chapter_map import canonical_label, chapters_by_volume
+from tankarr.chapter_map import canonical_label, chapters_by_volume, ordered_book_chapters
 from tankarr.chapter_mapping import effective_edition_book_count
 from tankarr.comicinfo import build_comic_info
 from tankarr.database import Database
@@ -166,7 +167,7 @@ class BookAssembler:
         releases = self.database.list_chapters(manga_id, manga["preferred_language"])
         entries = self.database.chapter_map(manga_id)
         exact = chapters_by_volume(entries)
-        required = sorted(exact.get(label, ()), key=Decimal)
+        required = ordered_book_chapters(entries, label)
         if not required:
             raise AssemblyConflict("An exact chapter-to-book map is required")
         if any(
@@ -647,8 +648,8 @@ class BookAssembler:
         installed = self.service._recorded_library_path(str(book["library_path"]), root)
         if _file_snapshot(installed, root)["sha256"] != book["library_sha256"]:
             raise AssemblyConflict("The imported book changed; chapter files were kept")
-        exact = chapters_by_volume(self.database.chapter_map(plan["manga"]["id"]))
-        if sorted(exact.get(plan["volume"], ()), key=Decimal) != plan["required"]:
+        entries = self.database.chapter_map(plan["manga"]["id"])
+        if ordered_book_chapters(entries, plan["volume"]) != plan["required"]:
             raise AssemblyConflict("Book boundaries changed; chapter files were kept")
         for item in plan["selected"]:
             release = self.database.get_chapter(item["release"]["id"])
@@ -686,9 +687,12 @@ class BookAssembler:
         confirmation_snapshot: str | None,
         *,
         prepared_upload_id: str | None = None,
+        idle_check: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         async with self.service._mutation_lock:
             self.service.assert_mutations_allowed()
+            if idle_check is not None:
+                idle_check()
 
             def prepare():
                 with self.database.read_snapshot():
@@ -751,9 +755,26 @@ class BookAssembler:
 
 
 def register_assemble_routes(
-    app: FastAPI, database: Database, service: TankarrService
+    app: FastAPI,
+    database: Database,
+    service: TankarrService,
+    *,
+    busy: Callable[[], bool] | None = None,
 ) -> BookAssembler:
     assembler = BookAssembler(database, service)
+
+    def require_idle() -> None:
+        with database.connect() as connection:
+            importing = bool(
+                connection.execute(
+                    "SELECT 1 FROM download_job WHERE status='importing' LIMIT 1"
+                ).fetchone()
+                or connection.execute(
+                    "SELECT 1 FROM torrent_download WHERE status='importing' LIMIT 1"
+                ).fetchone()
+            )
+        if importing or (busy is not None and busy()):
+            raise AssemblyConflict("An import is in progress. Retry assembly after it finishes")
 
     @app.post("/api/manga/{manga_id}/volumes/{volume}/assemble")
     async def assemble_book(
@@ -761,6 +782,7 @@ def register_assemble_routes(
         volume: str,
         dry_run: bool = False,
         worker_manifest: bool = False,
+        manual_ui: bool = False,
         prepared_upload_id: str | None = Query(default=None, pattern="^[a-f0-9]{32}$"),
         confirmation_snapshot: str | None = Query(
             default=None, min_length=64, max_length=64, pattern="^[0-9a-f]{64}$"
@@ -776,6 +798,7 @@ def register_assemble_routes(
                 volume,
                 confirmation_snapshot,
                 prepared_upload_id=prepared_upload_id,
+                idle_check=require_idle if manual_ui else None,
             )
         except KeyError as exc:
             raise HTTPException(404, "Series not found") from exc

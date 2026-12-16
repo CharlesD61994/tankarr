@@ -1,0 +1,154 @@
+from tankarr.wikipedia_book_map import chapter_labels, parse_volume_lists
+
+
+def volume(n, entries):
+    # Wikipedia graphic novel lists use a volume/date/ISBN row and an
+    # immediately following spanning cell containing the chapter list.
+    return (
+        f'<tr><th>{n}</th><td>2008<sup>[1]</sup></td>'
+        '<td>978-1-59116-441-8</td></tr>'
+        '<tr><td colspan="3"><ul>'
+        + "".join(f"<li>{entry}</li>" for entry in entries)
+        + "</ul></td></tr>"
+        '<tr><td colspan="3"><p>Summary, not chapter numbers.</p></td></tr>'
+    )
+
+
+def test_numbered_chapters_and_ranges():
+    assert chapter_labels('002–005. "Nosferatu Zodd (1–4)"', "Berserk") == ["2", "3", "4", "5"]
+    assert chapter_labels('Bleach-108. Turn Back the Pendulum', "Bleach") == ["-108"]
+    assert chapter_labels('Bleach0.8. a wonderful error', "Bleach") == ["0.8"]
+    assert chapter_labels('Gaiden. "The Military Festival"', "Fullmetal Alchemist") == []
+    assert chapter_labels('"The Golden Age (2–6)"', "Berserk") == []
+
+
+def test_order_and_bonus_warning():
+    html = "<table>" + volume(1, ["Bleach2. A", "Bleach-108. B", "Bleach0.8. C", "Bonus"]) + "</table>"
+    result = parse_volume_lists(html, "Bleach")
+    assert result["books"] == [{"volume": "1", "chapters": ["2", "-108", "0.8"]}]
+    assert result["unresolved_count"] == 1
+    assert result["unresolved"][0]["volume"] == "1"
+
+
+def test_standard_and_deluxe_tables_are_not_mixed():
+    html = "<table>" + volume(1, ['001. "A"']) + volume(2, ['002. "B"']) + "</table>"
+    html += "<table>" + volume(1, ['003. "Deluxe"']) + "</table>"
+    result = parse_volume_lists(html, "Example")
+    assert [b["chapters"] for b in result["books"]] == [["1"], ["2"]]
+
+
+def test_unnumbered_first_book_and_duplicate_are_reported():
+    html = "<table>" + volume(1, ['"Unnumbered"']) + volume(2, ['002. "A"']) + volume(3, ['002. "B"']) + "</table>"
+    result = parse_volume_lists(html, "Example")
+    assert result["missing_volumes"] == ["1"]
+    assert result["duplicates"] == ["2"]
+
+
+def test_nested_list_cells_and_signed_chapters():
+    html = '<table><tr><th>1</th><td>2008</td><td>978-1-59116-441-8</td></tr><tr><td colspan="3"><table><tr><td><ul><li>Bleach-108. A<sup>[2]</sup></li><li>Bleach-107. B</li></ul></td></tr></table></td></tr></table>'
+    assert parse_volume_lists(html, "Bleach")["books"] == [{"volume": "1", "chapters": ["-108", "-107"]}]
+
+
+
+def test_french_tomebd_source_with_nested_templates():
+    from tankarr.wikipedia_book_map import parse_volume_wikitext
+
+    source = """
+{{TomeBD
+ |volume=1
+ |sortie_1={{Date rapide|5|janvier|2002}}
+ |isbn_1=4-08-873213-8
+ |chapitre=<div>
+* Bleach1. A
+* Bleach2. B
+* Bleach0.8. C
+</div>
+ |extra={{Poème Bleach|Some text|Other text}}
+}}
+{{TomeBD
+ |volume=2
+ |chapitre=<div>
+* Bleach-108. A
+* Bleach-107. B<ref name="test"/>
+* Bleach3. C
+</div>
+}}
+"""
+    result = parse_volume_wikitext(source, "Bleach")
+    assert result["books"] == [
+        {"volume": "1", "chapters": ["1", "2", "0.8"]},
+        {"volume": "2", "chapters": ["-108", "-107", "3"]},
+    ]
+    assert not result["duplicates"]
+    assert not result["missing_volumes"]
+
+
+def test_volume_prefix_independent_from_provider_title():
+    assert chapter_labels("Bleach-108. A", "BLEACH (Digital)") == ["-108"]
+
+
+def test_uppercase_provider_title_is_normalized():
+    from tankarr.wikipedia_book_map import _article_title_candidates
+
+    assert _article_title_candidates("BLEACH")[0] == "Bleach"
+    assert _article_title_candidates("FULLMETAL ALCHEMIST")[0] == "Fullmetal Alchemist"
+    assert _article_title_candidates("Hunter × Hunter")[0] == "Hunter × Hunter"
+
+
+def test_search_resolves_case_without_accepting_unrelated_articles(monkeypatch):
+    import asyncio
+    import json
+    from tankarr import wikipedia_book_map as wiki
+
+    async def fake_get(client, url, params):
+        assert params["list"] == "search"
+        return json.dumps({"query": {"search": [
+            {"title": "Liste des épisodes de Bleach"},
+            {"title": "Liste des chapitres de Bleach"},
+        ]}}).encode()
+
+    monkeypatch.setattr(wiki, "_bounded_get", fake_get)
+    assert asyncio.run(wiki._resolve_article(None, "fr", "Liste des chapitres de BLEACH")) == "Liste des chapitres de Bleach"
+    assert asyncio.run(wiki._resolve_article(None, "fr", "Liste des chapitres de Naruto")) == "Liste des chapitres de Naruto"
+
+
+def test_automatic_lookup_uses_normalized_title(monkeypatch):
+    import asyncio
+    import json
+    from tankarr import wikipedia_book_map as wiki
+
+    async def fake_get(client, url, params=None):
+        if params["action"] == "query":
+            return b'{"query":{"search":[{"title":"Liste des chapitres de Bleach"}]}}'
+        assert params["page"] == "Liste des chapitres de Bleach"
+        assert params["prop"] == "wikitext|revid"
+        return json.dumps({"parse": {"title": params["page"], "revid": 123,
+            "wikitext": "{{TomeBD|volume=1|chapitre=\\n* Bleach1. A\\n}}".replace("\\n", "\n")}}).encode()
+
+    monkeypatch.setattr(wiki, "_bounded_get", fake_get)
+    result = asyncio.run(wiki.find_wikipedia_book_map("BLEACH", 1))
+    assert result["can_import"]
+    assert result["books"] == [{"volume": "1", "chapters": ["1"]}]
+
+
+
+def test_same_printed_number_resolves_only_with_distinct_source_titles():
+    from tankarr.wikipedia_book_map import parse_volume_lists, resolve_duplicate_labels
+
+    html = "<table>" + volume(23, ["Bleach205. A", "Bleach0. Side-A the sand", "Bleach0. Side-B the rotator"]) + "</table>"
+    result = parse_volume_lists(html, "Bleach")
+    assert result["duplicates"] == ["0"]
+    assert len(result["duplicate_entries"]) == 2
+    rows = [
+        {"chapter": "0.1", "title": "Side-A the sand"},
+        {"chapter": "0.2", "title": "Side-B the rotator"},
+    ]
+    # These numeric labels are synthetic fixture values, not assumed
+    # Bleach provider numbering.
+    matched = resolve_duplicate_labels(result, rows)
+    assert matched["duplicates"] == []
+    assert matched["books"][0]["chapters"] == ["205", "0.1", "0.2"]
+    assert len(matched["resolved_duplicates"]) == 2
+    assert resolve_duplicate_labels(result, rows[:1])["duplicates"] == ["0"]
+    assert resolve_duplicate_labels(result, rows + [{"chapter": "0.3", "title": "Side-A the sand"}])["duplicates"] == ["0"]
+    assert result["books"][0]["chapters"] == ["205", "0", "0"]

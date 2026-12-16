@@ -548,7 +548,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ensure_login(settings)
     database.provider_priority = settings.provider_priority_order
     database.source_ranking = settings.source_ranking
-    database.enforce_complete_volumes = settings.enforce_complete_volumes
+    # This branch stores assembled books but never searches for book releases.
+    database.chapter_search_only = True
+    settings.enforce_complete_volumes = False
+    settings.book_upgrade_enabled = False
+    database.enforce_complete_volumes = False
 
     def retire_stale_suwayomi_identities() -> None:
         if not settings.suwayomi_enabled:
@@ -1615,6 +1619,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         "version",
         "monitored",
         "downloaded",
+        "library_added_at",
+        "library_added_estimated",
         "library_path",
         "queue_job_id",
         "queue_status",
@@ -3491,6 +3497,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         language: str | None = Query(default=None, min_length=2, max_length=16),
         expected_downloaded_count: int | None = Query(default=None, ge=0),
         expected_chapter_id: list[str] | None = Query(default=None),
+        books_only: bool = False,
     ):
         try:
             return await service.delete_volume_files(
@@ -3499,6 +3506,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 language,
                 expected_downloaded_count,
                 expected_chapter_id,
+                books_only=books_only,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Volume not found") from exc
@@ -4040,13 +4048,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             direct_releases = release_sources.releases_for_slot(
                 manga_id, chapter=request.chapter, volume=request.volume
             )
+            if database.chapter_search_only:
+                if request.chapter is None:
+                    group = next(
+                        (book for book in load_series_units(database, manga_id)["books"]
+                         if canonical_number(book["volume"]) == canonical_number(request.volume)),
+                        None,
+                    )
+                    direct_releases = [
+                        row for slot in (group or {}).get("chapters", [])
+                        for row in slot.get("releases", [])
+                    ] if group and group.get("exact") else []
+                direct_releases = [
+                    row for row in direct_releases if not series_unit.is_volume_release(row)
+                ]
             query = " ".join(
                 item
                 for item in (
                     str(manga["title"]),
                     f"chapter {request.chapter}" if request.chapter else None,
                     f"volume {request.volume}"
-                    if request.volume and request.chapter is None
+                    if request.volume and request.chapter is None and not database.chapter_search_only
                     else None,
                 )
                 if item
@@ -4060,7 +4082,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
             if manga["preferred_language"] == "en" and (
                 prowlarr.enabled and prowlarr.configured
-            ):
+            ) and (request.chapter is not None or not database.chapter_search_only):
                 try:
                     torrent_result = await torrents.search(manga_id, query, limit=50)
                     has_chapter_match = request.chapter is not None and any(
@@ -4068,7 +4090,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         == canonical_number(request.chapter)
                         for item in torrent_result["results"]
                     )
-                    if request.chapter and request.volume and not has_chapter_match:
+                    if request.chapter and request.volume and not has_chapter_match and not database.chapter_search_only:
                         volume_query = f"{manga['title']} volume {request.volume}"
                         volume_result = await torrents.search(
                             manga_id, volume_query, limit=50
@@ -4121,8 +4143,113 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=502, detail=f"Chapter release search failed: {exc}"
             ) from exc
 
+    async def automatic_search_book(
+        manga_id: str, volume: str, manga: dict, response: dict, *, chapters_only: bool = False
+    ):
+        """Search a book, or only its selected missing chapters on explicit request."""
+        chapters_only = chapters_only or database.chapter_search_only
+        number = canonical_number(volume)
+        units = load_series_units(database, manga_id)
+        group = next(
+            (book for book in units["books"] if canonical_number(book["volume"]) == number),
+            None,
+        )
+        if group and (group["owned"] or group["ignored"]):
+            return {
+                **response,
+                "state": "downloaded" if group["owned"] else "not_monitored",
+                "message": "This book is already in the library." if group["owned"] else "This book is ignored.",
+            }
+        if manga.get("library_status_override") == "up_to_date":
+            return {**response, "state": "not_monitored", "message": "The library is marked up to date."}
+        if group and group.get("covered_by_chapters"):
+            return {**response, "state": "downloaded", "message": "All chapters are on disk. Use Assemble volume to create the book."}
+
+        current = database.preferred_missing_releases(manga_id)
+        pending_books = {
+            str(item) for item in database.pending_book_volumes([manga_id]).get(manga_id, set())
+        }
+        for row in current:
+            if series_unit.is_volume_release(row) and row.get("queue_status"):
+                pending_books.update(database._volume_coverage(row.get("volume")))
+        if number in pending_books:
+            return {**response, "state": "already_queued", "message": "This whole volume is already being downloaded."}
+
+        slots = group.get("chapters", []) if group else []
+        active_chapters = any(slot.get("queue_status") for slot in slots)
+        if not chapters_only and not active_chapters:
+            # Only whole books belong to this phase. A provider's volume tag
+            # on a chapter is not evidence that the release is a complete book.
+            direct = release_sources.releases_for_slot(manga_id, chapter=None, volume=volume)
+            book_ids = [
+                str(row["id"]) for row in direct if series_unit.is_volume_release(row)
+            ]
+            if book_ids:
+                queued = await monitor.queue_missing(manga_id, book_ids)
+                if queued:
+                    return {**response, "state": "queued", "queued": queued, "message": "The complete volume was queued."}
+            hunted = await monitor._hunt_missing_volumes(
+                {
+                    "manga": {"id": manga_id, "title": manga["title"]},
+                    "chapters": [{"chapter": None, "volume": volume, "queue_status": None, "blocked": False}],
+                }
+            )
+            grabbed = len(hunted.get("grabbed") or [])
+            response["errors"] = [str(error) for error in hunted.get("errors") or []]
+            if grabbed:
+                return {**response, "state": "queued", "grabbed": grabbed, "message": "The complete volume was sent to the download client."}
+
+        if database.enforce_complete_volumes:
+            return {**response, "state": "volumes_only", "message": "Complete-volumes-only mode prevents chapter recovery."}
+        if not group or not group.get("exact"):
+            return {**response, "message": "Confirm the book boundaries before searching its chapters."}
+
+        # Use the canonical group shown on the series page, not the often
+        # absent or inaccurate volume tags supplied by download sources.
+        missing = [
+            slot for slot in slots
+            if slot.get("missing") and not slot.get("ignored") and not slot.get("queue_status")
+            and (not chapters_only or slot.get("monitored"))
+        ]
+        if chapters_only and not missing and not active_chapters:
+            return {**response, "state": "not_monitored", "message": f"No selected missing chapters in Book {volume}."}
+        ids = list(dict.fromkeys(
+            str(row["id"])
+            for slot in missing
+            for row in slot.get("releases", [])
+            if not row.get("downloaded") and not series_unit.is_volume_release(row)
+        ))
+        reasons: dict[str, list[str]] = {}
+        jobs = await service.create_missing_download_jobs(
+            manga_id, ids, explicit_chapter=True, explain=reasons
+        ) if ids else []
+        queued = 0
+        for job in jobs:
+            if job["status"] == "queued":
+                await worker.enqueue(job["id"])
+                queued += 1
+        if queued:
+            return {
+                **response, "state": "queued", "queued": queued,
+                "message": f"Queued {queued} missing chapter(s) for Book {volume}.",
+                "errors": [],
+            }
+        if active_chapters:
+            return {**response, "state": "already_queued", "message": "Chapters of this book are already queued; no additional eligible chapters were found."}
+        logger.info("Explicit book search refused for %s volume %s: %s", manga_id, volume, reasons)
+        details = list(dict.fromkeys(
+            reason for release_id in ids for reason in reasons.get(release_id, [])
+            if not reason.startswith(("Another eligible source", "Outside the requested"))
+        ))
+        return {
+            **response,
+            "message": "No missing chapter could be queued for this book." + (" " + "; ".join(details[:3]) if details else ""),
+        }
+
     @app.post("/api/manga/{manga_id}/chapters/search/automatic")
-    async def automatic_search_chapter(manga_id: str, request: ChapterSearchRequest):
+    async def automatic_search_chapter(
+        manga_id: str, request: ChapterSearchRequest, chapters_only: bool = False
+    ):
         """Queue the best verified release for one canonical chapter slot."""
 
         if request.chapter is None and request.volume is None:
@@ -4145,6 +4272,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "message": "No verified automatic match was found. Use Interactive Search to review every result.",
                 "errors": [],
             }
+            if request.chapter is None and request.volume is not None:
+                return await automatic_search_book(
+                    manga_id, request.volume, manga, response, chapters_only=chapters_only
+                )
             if any(release.get("downloaded") for release in direct_releases):
                 response.update(
                     state="downloaded",
@@ -4163,11 +4294,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return response
 
             direct_ids = [str(release["id"]) for release in direct_releases]
-            preferred = (
-                database.preferred_missing_releases(manga_id, direct_ids)
-                if direct_ids
-                else []
-            )
+            rejection_reasons: dict[str, list[str]] = {}
+            if direct_ids and request.chapter is not None:
+                preferred = database.chapter_recovery_candidates(
+                    manga_id,
+                    direct_ids,
+                    include_active=True,
+                    explain=rejection_reasons,
+                    downloadable=service.can_download_release,
+                )
+            else:
+                preferred = (
+                    database.preferred_missing_releases(manga_id, direct_ids)
+                    if direct_ids
+                    else []
+                )
             active = next(
                 (release for release in preferred if release.get("queue_status")),
                 None,
@@ -4185,7 +4326,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 return response
             if preferred:
-                queued = await monitor.queue_missing(manga_id, direct_ids)
+                if request.chapter is not None:
+                    rejection_reasons.clear()
+                    jobs = await service.create_missing_download_jobs(
+                        manga_id, direct_ids, explicit_chapter=True, explain=rejection_reasons
+                    )
+                    queued = 0
+                    for job in jobs:
+                        if job["status"] == "queued":
+                            await worker.enqueue(job["id"])
+                            queued += 1
+                else:
+                    queued = await monitor.queue_missing(manga_id, direct_ids)
                 if queued:
                     response.update(
                         state="queued",
@@ -4221,9 +4373,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     state = "no_verified_release"
                 else:
                     reason = (
-                        "The queue turned down every verified release for this chapter."
+                        "No verified release could be queued. A whole-volume download "
+                        "may already be active, the provider may be unavailable, or "
+                        "the library or queue may have changed."
                     )
                     state = "not_queued"
+                if request.chapter is not None:
+                    # Do not surface unrelated slots or the ordinary ranking
+                    # of alternatives as the cause of a queue refusal.
+                    chosen_ids = [str(row["id"]) for row in preferred] or direct_ids
+                    details = list(dict.fromkeys(
+                        item
+                        for release_id in chosen_ids
+                        for item in rejection_reasons.get(release_id, [])
+                        if not item.startswith(("Another eligible source", "Outside the requested"))
+                    ))
+                    if details:
+                        reason = "; ".join(details[:3]) + "."
+                    logger.info(
+                        "Explicit chapter search refused for %s chapter %s: %s",
+                        manga_id, request.chapter, details or reason,
+                    )
                 response.update(
                     state=state,
                     message=f"{reason} Interactive Search is still available.",
@@ -4268,8 +4438,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ) from exc
 
     @app.post("/api/manga/{manga_id}/refresh")
-    async def refresh_manga(manga_id: str):
+    async def refresh_manga(manga_id: str, quick: bool = False):
         try:
+            if quick:
+                result = await monitor.refresh_one(manga_id, quick=True)
+                result["errors"] = [redact_secrets(error) for error in result.get("errors", [])]
+                return result
             return await monitor.refresh_one(manga_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Manga not found") from exc
@@ -5171,6 +5345,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def put_app_settings(changes: dict[str, object]):
         metadata_was_enabled = settings.metadata_enabled
         monitor_was_enabled = settings.monitor_enabled
+        if database.chapter_search_only and any(
+            str(changes.get(key, False)).casefold() in {"true", "1", "yes", "on"}
+            for key in ("enforce_complete_volumes", "book_upgrade_enabled")
+        ):
+            raise HTTPException(status_code=400, detail="Chapter-only acquisition: book searching is disabled")
         try:
             applied = update_settings(settings, database, changes)
         except ValueError as exc:
@@ -5998,6 +6177,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for source in sources:
                 await source.aclose()
 
+    @app.patch("/api/manga/{manga_id}/mapped-chapters/{chapter}/monitored")
+    async def set_mapped_chapter_monitored(
+        manga_id: str, chapter: str, request: MonitorChapterRequest
+    ):
+        try:
+            service.assert_mutations_allowed(db_only=True)
+            updated = await asyncio.to_thread(
+                database.set_mapped_chapter_monitored, manga_id, chapter, request.monitored
+            )
+            return {"chapter_id": chapter, "releases_updated": updated}
+        except KeyError as exc:
+            raise HTTPException(404, "Series not found") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except RecoveryBlocked as exc:
+            raise HTTPException(503, str(exc)) from exc
+
     @app.patch("/api/manga/{manga_id}/chapters/{chapter_id}/monitored")
     async def set_chapter_monitored(
         manga_id: str, chapter_id: str, request: MonitorChapterRequest
@@ -6402,7 +6598,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_chapter_map_routes(app, database, service)
     register_verified_book_routes(app, database, service)
     register_native_reader_routes(app, settings, database)
-    assembler = register_assemble_routes(app, database, service)
+    assembler = register_assemble_routes(
+        app, database, service, busy=lambda: bool(importer.state.get("running"))
+    )
     assembly_batch = BookAssemblyBatch(
         assembler, busy=lambda: bool(importer.state.get("running"))
     )
