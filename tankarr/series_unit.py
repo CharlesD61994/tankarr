@@ -437,7 +437,7 @@ def normalize_chapter_releases(
         if number is None:
             dropped["not_a_chapter"] += 1
             continue
-        if number <= 0:
+        if number <= 0 and str(release.get("chapter")) not in canonical_labels:
             dropped["chapter_zero_or_negative"] += 1
             continue
         if is_not_yet_released(release) and not release.get("downloaded"):
