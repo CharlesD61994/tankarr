@@ -23,7 +23,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 
 from tankarr.archive import IMAGE_SUFFIXES, MAX_COMIC_INFO_BYTES, package_cbz_validated
-from tankarr.chapter_map import canonical_label, chapters_by_volume
+from tankarr.chapter_map import canonical_label, chapters_by_volume, ordered_book_chapters
 from tankarr.chapter_mapping import effective_edition_book_count
 from tankarr.comicinfo import build_comic_info
 from tankarr.database import Database
@@ -167,7 +167,7 @@ class BookAssembler:
         releases = self.database.list_chapters(manga_id, manga["preferred_language"])
         entries = self.database.chapter_map(manga_id)
         exact = chapters_by_volume(entries)
-        required = sorted(exact.get(label, ()), key=Decimal)
+        required = ordered_book_chapters(entries, label)
         if not required:
             raise AssemblyConflict("An exact chapter-to-book map is required")
         if any(
@@ -648,8 +648,8 @@ class BookAssembler:
         installed = self.service._recorded_library_path(str(book["library_path"]), root)
         if _file_snapshot(installed, root)["sha256"] != book["library_sha256"]:
             raise AssemblyConflict("The imported book changed; chapter files were kept")
-        exact = chapters_by_volume(self.database.chapter_map(plan["manga"]["id"]))
-        if sorted(exact.get(plan["volume"], ()), key=Decimal) != plan["required"]:
+        entries = self.database.chapter_map(plan["manga"]["id"])
+        if ordered_book_chapters(entries, plan["volume"]) != plan["required"]:
             raise AssemblyConflict("Book boundaries changed; chapter files were kept")
         for item in plan["selected"]:
             release = self.database.get_chapter(item["release"]["id"])
