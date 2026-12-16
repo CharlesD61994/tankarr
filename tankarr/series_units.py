@@ -184,8 +184,8 @@ def build_series_units(
             for entry in entries
             if entry.exact and entry.source in {"ocr", "operator"}
             for label in entry.chapters
-            if (number := canonical_label(label)) is not None
-            and Decimal(number) != Decimal(number).to_integral_value()
+            if prologue_index(label) is not None or ((number := canonical_label(label)) is not None
+            and Decimal(number) != Decimal(number).to_integral_value())
         )
     entries = [
         MapEntry(
