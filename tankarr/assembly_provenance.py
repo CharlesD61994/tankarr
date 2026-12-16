@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from tankarr.chapter_map import canonical_label
+from tankarr.chapter_map import canonical_label, canonical_chapter_label
 
 
 def assembly_provenance(value: object) -> dict[str, Any] | None:
@@ -30,7 +30,7 @@ def assembly_provenance(value: object) -> dict[str, Any] | None:
         or len(set(identifiers)) != len(identifiers)
         or not isinstance(chapters, list)
         or not 1 <= len(chapters) <= 10_000
-        or any(canonical_label(item) is None for item in chapters)
+        or any(canonical_chapter_label(item) is None for item in chapters)
         or volume is None
     ):
         return None
@@ -45,7 +45,7 @@ def assembly_provenance(value: object) -> dict[str, Any] | None:
     return {
         "version": 1,
         "chapter_ids": list(identifiers),
-        "chapters": [canonical_label(item) for item in chapters],
+        "chapters": [canonical_chapter_label(item) for item in chapters],
         "volume": volume,
         "sources": list(sources),
         "notes": notes,
