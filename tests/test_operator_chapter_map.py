@@ -317,3 +317,34 @@ def test_a_reading_of_the_books_is_stored_as_its_own_source(mapped_series):
     assert client.put(url, json=overlapping).status_code == 422
     backwards = {"books": [{"volume": "1", "first_chapter": "5", "last_chapter": "3"}]}
     assert client.put(url, json=backwards).status_code == 422
+
+
+def test_mapped_chapter_monitoring_survives_late_sources(tmp_path):
+    from tankarr.series_units import load_series_units
+
+    database, _service, _reader = make_service(tmp_path)
+    database.upsert_manga(manga(), "en", "all")
+    database.update_manga("manga-1", {"series_unit_override": "volumes"})
+    database.replace_chapter_map("manga-1", "operator", [
+        MapEntry(volumes=("1",), chapters=("1", "2"), exact=True, source="operator"),
+    ])
+    assert database.set_mapped_chapter_monitored("manga-1", "1", False) == 0
+    assert database.set_mapped_chapter_monitored("manga-1", "2", True) == 0
+    with pytest.raises(ValueError):
+        database.set_mapped_chapter_monitored("manga-1", "99", True)
+
+    def slots():
+        units = load_series_units(database, "manga-1")
+        return {row["chapter"]: row for book in units["books"] for row in book["chapters"]}
+
+    assert slots()["1"]["operator_selectable"]
+    assert not slots()["1"]["monitored"]
+    assert slots()["2"]["monitored"]
+    database.upsert_chapters("manga-1", [chapter("late-1", "1", volume="1")], monitor_new=True)
+    database.upsert_chapters("manga-1", [chapter("late-2", "2", volume="1")], monitor_new=False)
+    assert not database.get_chapter("late-1")["monitored"]
+    assert database.get_chapter("late-2")["monitored"]
+    assert not slots()["1"]["monitored"]
+    assert slots()["2"]["monitored"]
+    database.configure_monitor_mode("manga-1", "none")
+    assert database.chapter_monitor_choices("manga-1", "en") == {}

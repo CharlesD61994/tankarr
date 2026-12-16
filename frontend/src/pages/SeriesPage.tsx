@@ -593,7 +593,7 @@ export default function SeriesPage({ id }: { id: string }) {
           tn(komga.artwork_uploaded ?? 0, "{count} Komga poster updated", "{count} Komga posters updated"),
         );
       }
-      if (errors.length) parts.push(tn(errors.length, "{count} source error", "{count} source errors"));
+      if (errors.length) parts.push(tn(errors.length, "{count} source error", "{count} source errors") + " (" + errors.map((source) => source.label).join(", ") + ")");
       if (libraryErrors.length) parts.push(tn(libraryErrors.length, "{count} portable metadata error", "{count} portable metadata errors"));
       if (komgaErrors.length) parts.push(tn(komgaErrors.length, "{count} Komga error", "{count} Komga errors"));
       const hasErrors = errors.length > 0 || libraryErrors.length > 0 || komgaErrors.length > 0;

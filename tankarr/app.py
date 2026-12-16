@@ -4441,7 +4441,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def refresh_manga(manga_id: str, quick: bool = False):
         try:
             if quick:
-                return await monitor.refresh_one(manga_id, quick=True)
+                result = await monitor.refresh_one(manga_id, quick=True)
+                result["errors"] = [redact_secrets(error) for error in result.get("errors", [])]
+                return result
             return await monitor.refresh_one(manga_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Manga not found") from exc

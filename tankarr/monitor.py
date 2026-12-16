@@ -2375,7 +2375,7 @@ class ReleaseMonitor:
             errors.extend(
                 f"{row.get('label') or row.get('provider')}: {row.get('error') or row.get('state')}"
                 for row in result.get("release_sources", [])
-                if row.get("state") in {"error", "cooldown", "refused", "unavailable"}
+                if row.get("state") in {"error", "cooldown", "refused", "unavailable", "stale"}
             )
             return {
                 "manga_id": manga_id, "language": manga["preferred_language"],
